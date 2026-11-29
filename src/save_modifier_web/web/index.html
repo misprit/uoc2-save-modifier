@@ -2059,6 +2059,9 @@ function unitCombatFieldsHTML(u){
   const entr = pendingVal("unit_field", uKey(u.id,"entr"), (u.entr==null)?0:u.entr);
   const mp   = pendingVal("unit_field", uKey(u.id,"mp"),   (u.mp==null)?0:u.mp);
   const ap   = pendingVal("unit_field", uKey(u.id,"ap"),   (u.ap==null)?0:u.ap);
+  /* 补给档位（0–3）：3 满补给 / 2 刚断供 / 1 断供 / 0 断供且移动力 −1
+     （引擎 `UnitState.apply_mp_ap`，回合开始按它重算移动力与行动力）。 */
+  const supply = pendingVal("unit_field", uKey(u.id,"supply"), (u.supply==null)?0:u.supply);
   const on = (b)=> b?" on":"";
   const sel = (b)=> b?" selected":"";
   /* 类型的基础移动力（`unit_types/<类型>.yml` 的 `move`）——
@@ -2117,6 +2120,16 @@ function unitCombatFieldsHTML(u){
         <option value="3"${sel(ap===3)}>${L("不受限（可攻击 + 可转移动力）")}</option>
       </select></div>
       <div class="hintline">${L("0 无 · 1 可转移动力 · 2 只能攻击 · 3 不受限")}</div>
+    </div>
+    <div class="stat" id="st_supply_${u.id}">
+      <div class="lb"><span>${L("补给")}</span><span class="hintw">${L("四档")}</span></div>
+      <div class="v"><select class="sel" id="in_supply_${u.id}" onchange="setUnitSupply(${u.id},this.value)">
+        <option value="0"${sel(supply===0)}>${L("断供（不能动，移动力 -1）")}</option>
+        <option value="1"${sel(supply===1)}>${L("断供（不能动）")}</option>
+        <option value="2"${sel(supply===2)}>${L("刚断供（还能动）")}</option>
+        <option value="3"${sel(supply===3)}>${L("满补给")}</option>
+      </select></div>
+      <div class="hintline">${L("3 满补给 · 2 还能动 · 1/0 不能动")}</div>
     </div>`;
 }
 /* 移动力输入框（重画后要重新绑） */
@@ -2208,7 +2221,26 @@ function setUnitAp(unitId, v){
     base, nv, L2("单位 {0} 行动力", unitId));
   refreshUnitCombatFields(u);
 }
-/* 只重画这三张卡（不动经验输入框、不重画整页） */
+/* 切换补给档位（0–3）。
+ * ⚠️ 语义（引擎 `UnitState.apply_mp_ap`，**回合开始**重算）：
+ *   `supply > 0` ⇒ 移动力 = 类型基础值；`supply == 0` ⇒ 基础值 − 1
+ *   `supply >= 2` ⇒ 行动力满；`supply <= 1` ⇒ 没有行动力
+ *   游戏里「在补给中」的图标只认 `supply == 3`
+ * ⇒ 战斗外改，下一次开打会被游戏按补给线重算（核心库也会给警告）。 */
+function setUnitSupply(unitId, v){
+  const u = (VIEW.units||[]).find(x=>x.id===unitId); if(!u) return;
+  const nv = parseInt(v, 10);
+  if(isNaN(nv)) return;
+  const key = uKey(unitId,"supply");
+  const cur = pendingVal("unit_field", key, (u.supply==null)?0:u.supply);
+  if(cur===nv) return;
+  /* `base` = **存档原值**（见 `setUnitEntr` 的说明） */
+  const base = (u.supply==null)?0:u.supply;
+  queueEdit("unit_field", key, {unit_id:unitId, field:"supply", value:nv},
+    base, nv, L2("单位 {0} 补给", unitId));
+  refreshUnitCombatFields(u);
+}
+/* 只重画这几张卡（不动经验输入框、不重画整页） */
 function refreshUnitCombatFields(u){
   const tmp = document.createElement("div");
   tmp.innerHTML = unitCombatFieldsHTML(u);

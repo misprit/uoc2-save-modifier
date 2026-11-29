@@ -204,6 +204,26 @@ WALK = r"""
       const specs = projectedSpecs(u); const last = specs[specs.length-1];
       if(last) removeSpec(u.id, last.type, last.idx); await sleep(400); });
     await step('单位页-改名框', async()=>{ if(u) renameUnit(u.id); await sleep(300); });
+    /* 补给档位（U190）：真点下拉 ⇒ 进待应用 ⇒ 改回原值 ⇒ 待应用撤掉。 */
+    await step('单位页-补给档位', async()=>{
+      if(!u) return;
+      const sel = document.getElementById('in_supply_'+u.id);
+      if(!sel) throw new Error('找不到补给下拉框');
+      const key = 'unit_field:'+u.id+':supply';
+      const before = sel.value;
+      const target = (before==='3') ? '0' : '3';
+      sel.value = target;
+      sel.dispatchEvent(new Event('change',{bubbles:true}));
+      await sleep(400);
+      const p = PENDING.find(x=>x.kind==='unit_field' && x.key===key);
+      if(!p) throw new Error('改补给没进待应用');
+      if(String(p.params.value)!==target) throw new Error('待应用里的补给档位不对');
+      sel.value = before;
+      sel.dispatchEvent(new Event('change',{bubbles:true}));
+      await sleep(400);
+      if(PENDING.find(x=>x.kind==='unit_field' && x.key===key))
+        throw new Error('改回原值后待应用没撤掉');
+    });
     await step('总部页-渲染', async()=>{ PAGE='hqs'; show('hqs'); await sleep(1000); });
     await step('总部页-选总部', async()=>{ if(h) pickHq(h.id); await sleep(400); });
     await step('总部页-切标签', async()=>{ pickHqTab('fp'); await sleep(400); });
