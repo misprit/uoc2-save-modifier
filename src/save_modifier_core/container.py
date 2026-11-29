@@ -285,6 +285,10 @@ class UnitView:
     uv: tuple[int, ...] | None = None
     entr: int | None = None
     supply: int | None = None
+    #: **补给来源**（U191）：0 标准 / 1 HQ 应急 / 2 空中 / 3 敌方补给中继
+    #: —— 引擎 `in_supply_standard` = `supply == 3 且 supplied_by == 0`
+    #: ⇒ 决定这个单位**算不算在标准补给中**（⇒ 总部能不能调拨/重组它）。
+    supplied_by: int | None = None
     ap: int | None = None
     #: **移动力**（剩余的移动点）—— U85 补：视图里原来没有这个字段，
     #: 界面读不到、测试也读不到。游戏里它是**状态量**（`apply_mp_ap` 会按
@@ -950,6 +954,7 @@ class Save:
                 uv=tuple(u["uv"]) if isinstance(u.get("uv"), list) else None,
                 entr=u.get("entr"),
                 supply=u.get("supply"),
+                supplied_by=u.get("supplied_by"),
                 ap=u.get("ap"),
                 mp=u.get("mp"),
                 losses=u.get("losses"),

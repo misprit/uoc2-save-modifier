@@ -44,7 +44,7 @@ class Outcome:
 #: 写错**存档直接打不开**；界面本来也没有改坐标的入口 ⇒ 没把握就不给，宁可不写也不写坏。
 UNIT_FIELD_ALLOWED = {
     "xp", "act_st", "sup_st", "name_brief", "name_full",
-    "entr", "supply", "ap", "mp",
+    "entr", "supply", "supplied_by", "ap", "mp",
 }
 
 #: 字段的**中文名**（变更说明里用，别让玩家对着 `entr` 猜）。
@@ -54,10 +54,15 @@ UNIT_FIELD_CN = {
     "ap": "行动力",
     "mp": "移动力",
     "supply": "补给",
+    "supplied_by": "补给来源",
 }
 
 #: 战斗外改会被场景预设覆盖的字段（§3.5.8 存活性矩阵）
-UNIT_FIELD_RISKY = {"uv", "entr", "supply", "ap", "mp"}
+#:
+#: ⚠️ `supplied_by`（补给来源）也在内 —— 回合开始的补给结算
+#: （`apply_supply` → `_fully_supply_unit(0)`）会把在补给线上的单位
+#: 重新标成「标准补给」。
+UNIT_FIELD_RISKY = {"uv", "entr", "supply", "supplied_by", "ap", "mp"}
 
 #: 单位数值字段的取值范围（§5.2）
 #: ⚠️ `xp` 的上限是 **399**，不是 schema 里的 400 ——
@@ -68,6 +73,8 @@ UNIT_FIELD_RANGE = {
     "xp": (0, 399),
     "entr": (0, 2),          # 游戏的 `unit_max_entr_level = 2`（U85 字节码实证）
     "supply": (0, 3),
+    # 补给来源：0 标准 / 1 HQ 应急 / 2 空中 / 3 敌方（引擎 `_fully_supply_unit` 的实参）
+    "supplied_by": (0, 3),
     "ap": (0, 3),            # 游戏的 `ap_max_value = 3`（ap_none/conv/lock/full）
     "mp": (0, None),         # 上限 = 类型的基础移动力（`_type.move`），没法静态校验
     "act_st": (0, None),
@@ -580,6 +587,8 @@ def _unit_field(w, e: Edit) -> Outcome:
         oc.summary = f"单位 {unit_id} 的移动力（mp）：{old!r} → {value!r}"
     elif field == "supply":
         oc.summary = f"单位 {unit_id} 的补给（supply）：{old!r} → {value!r}"
+    elif field == "supplied_by":
+        oc.summary = f"单位 {unit_id} 的补给来源（supplied_by）：{old!r} → {value!r}"
     else:
         oc.summary = f"单位 {unit_id} 的 {field}：{old!r} → {value!r}"
     if field in UNIT_FIELD_RISKY:
@@ -596,8 +605,11 @@ def _unit_field(w, e: Edit) -> Outcome:
                 f"单位 {unit_id} 的移动力在战斗外改，"
                 "下一次开打时可能被场景预设覆盖（§3.5.8）")
         else:
+            # ⚠️ 字段名显示**中文**（`supply` ⇒「补给」、`supplied_by` ⇒「补给来源」）
+            # —— 玩家不该对着英文键名猜（U191）。
+            _cn = UNIT_FIELD_CN.get(field, field)
             oc.warnings.append(
-                f"单位 {unit_id} 的 {field} 在战斗外改，"
+                f"单位 {unit_id} 的 {_cn} 在战斗外改，"
                 "下一次开打时可能被场景预设覆盖（§3.5.8）")
     if field == "xp":
         oc.warnings.append(

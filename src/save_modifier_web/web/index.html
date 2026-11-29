@@ -2062,6 +2062,10 @@ function unitCombatFieldsHTML(u){
   /* 补给档位（0–3）：3 满补给 / 2 刚断供 / 1 断供 / 0 断供且移动力 −1
      （引擎 `UnitState.apply_mp_ap`，回合开始按它重算移动力与行动力）。 */
   const supply = pendingVal("unit_field", uKey(u.id,"supply"), (u.supply==null)?0:u.supply);
+  /* 补给来源（U191）：0 标准 / 1 HQ 应急 / 2 空中 / 3 敌方补给中继
+     —— 引擎 `in_supply_standard` = supply==3 且 supplied_by==0
+     ⇒ 决定这个单位**算不算在标准补给中**（总部能不能调拨/重组它）。 */
+  const suppliedBy = pendingVal("unit_field", uKey(u.id,"supplied_by"), (u.supplied_by==null)?0:u.supplied_by);
   const on = (b)=> b?" on":"";
   const sel = (b)=> b?" selected":"";
   /* 类型的基础移动力（`unit_types/<类型>.yml` 的 `move`）——
@@ -2130,6 +2134,16 @@ function unitCombatFieldsHTML(u){
         <option value="3"${sel(supply===3)}>${L("满补给")}</option>
       </select></div>
       <div class="hintline">${L("3 满补给 · 2 还能动 · 1/0 不能动")}</div>
+    </div>
+    <div class="stat" id="st_supplied_by_${u.id}">
+      <div class="lb"><span>${L("补给来源")}</span></div>
+      <div class="v"><select class="sel" id="in_supplied_by_${u.id}" onchange="setUnitSuppliedBy(${u.id},this.value)">
+        <option value="0"${sel(suppliedBy===0)}>${L("标准补给（自己补给线）")}</option>
+        <option value="1"${sel(suppliedBy===1)}>${L("HQ 应急补给")}</option>
+        <option value="2"${sel(suppliedBy===2)}>${L("空中补给")}</option>
+        <option value="3"${sel(suppliedBy===3)}>${L("敌方补给（夺取补给中继）")}</option>
+      </select></div>
+      <div class="hintline">${L("只有「标准补给」的单位能被总部调拨")}</div>
     </div>`;
 }
 /* 移动力输入框（重画后要重新绑） */
@@ -2219,6 +2233,23 @@ function setUnitAp(unitId, v){
   const base = (u.ap==null)?0:u.ap;
   queueEdit("unit_field", key, {unit_id:unitId, field:"ap", value:nv},
     base, nv, L2("单位 {0} 行动力", unitId));
+  refreshUnitCombatFields(u);
+}
+/* 切换补给来源（0 标准 / 1 HQ 应急 / 2 空中 / 3 敌方补给中继）。
+ * ⚠️ 引擎 `in_supply_standard` = `supply == 3 且 supplied_by == 0`
+ *   ⇒ 决定这个单位**算不算在标准补给中**（总部能不能调拨/重组它）。
+ * ⚠️ 回合开始的补给结算会把在补给线上的单位重新标成 0 ⇒
+ *   改完只在**下一次结算之前**有效（与「补给档位」同一个限制）。 */
+function setUnitSuppliedBy(unitId, v){
+  const u = (VIEW.units||[]).find(x=>x.id===unitId); if(!u) return;
+  const nv = parseInt(v, 10);
+  if(isNaN(nv)) return;
+  const key = uKey(unitId,"supplied_by");
+  const cur = pendingVal("unit_field", key, (u.supplied_by==null)?0:u.supplied_by);
+  if(cur===nv) return;
+  const base = (u.supplied_by==null)?0:u.supplied_by;
+  queueEdit("unit_field", key, {unit_id:unitId, field:"supplied_by", value:nv},
+    base, nv, L2("单位 {0} 补给来源", unitId));
   refreshUnitCombatFields(u);
 }
 /* 切换补给档位（0–3）。
