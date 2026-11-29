@@ -84,7 +84,7 @@ const CODE = `
 var VIEW = null;
 var PENDING = [];
 var MODAL = null;
-var SEL = {theaterSide: "player"};
+var SEL = {theaterSide: 0};   /* U189：组下标（不再是 player/opponent） */
 
 function L(zh){ return zh; }
 function L2(key){
@@ -94,7 +94,7 @@ function L2(key){
   return s;
 }
 function esc(s){ return String(s ?? ""); }
-function theaterSideLabel(sid){ return sid || "player"; }
+function theaterSideLabel(sid){ return String(sid); }
 function alertModal(m){ throw new Error("alertModal: " + m); }
 function closeModal(){}
 function show(p){}
@@ -116,7 +116,8 @@ for (const st of cfg.steps || []) {
   if (st.op === 'remove') {
     vm.runInContext('theaterRemove', ctx)(st.asset);
   } else if (st.op === 'add') {
-    ctx.MODAL = {kind: 'theater', asset: st.asset, side: st.side || 'player',
+    ctx.MODAL = {kind: 'theater', asset: st.asset,
+                 side: (st.side === undefined ? 0 : st.side),
                  uses_turn: st.uses_turn, uses_total: st.uses_total};
     vm.runInContext('theaterAddConfirm', ctx)();
   }
@@ -165,12 +166,17 @@ def _run(cfg):
 
 
 #: 界面看到的存档原值（与夹具存档里 `games/avalanche/main.yml` 的第 0 组一致）
+#: U189：取值走 `theater_meta.groups[i]`（**组下标**）⇒ 桩环境也给这一份。
 VIEW = {
-    "theater_assets": [
-        {"asset": "air_attack", "to_use": 1, "to_use_not_used": None,
-         "uses_total": None, "uses_turn": 1},
-    ],
-    "theater_assets_opponent": [],
+    "theater_meta": {
+        "phase": 0,
+        "groups": [
+            [{"asset": "air_attack", "to_use": 1, "to_use_not_used": None,
+              "uses_total": None, "uses_turn": 1}],
+        ],
+        "sides": [{"key": "allies", "index": 0,
+                   "is_player": True, "is_current": True}],
+    },
     "theater_cn": {},
 }
 

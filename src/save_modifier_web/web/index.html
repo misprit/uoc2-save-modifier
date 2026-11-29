@@ -3610,9 +3610,20 @@ function storeRemove(front, sub, index){
    =================================================================== */
 function theaterCn(a){ return (VIEW.theater_cn||{})[a] || a; }
 /* ⚠️ 战区资产的组 = **阵营**（不是"阶段"）⇒ 待应用的 key 里
-   **带上阵营** ⇒ 两侧的改动互不串（同一资产可能两边都有）。
-   当前编辑的是**哪一方** = `SEL.theaterSide`（页面上有切换）。 */
-function theaterSide(){ return (SEL && SEL.theaterSide) || "player"; }
+   **带上组下标** ⇒ 两侧的改动互不串（同一资产可能两边都有）。
+   当前编辑的是**哪一组** = `SEL.theaterSide`（**组下标**，页面上有切换）。
+
+   ⚠️ **U189**：不再有「我方 / 敌方」这层判断 —— hotseat（两边都是
+   `player: local`）下「我方」根本无从判断，而且组↔阵营的映射曾经认反过
+   （根因：组下标 = phase 下标，主人是 `turn_seq[i]`）。
+   ⇒ 页面默认落在**当前行动方**那一组，玩家看**阵营名**自己决定改哪一边。 */
+function theaterSide(){
+  const meta = (VIEW&&VIEW.theater_meta)||{};
+  const n = (meta.groups&&meta.groups.length) || 0;
+  if(SEL && typeof SEL.theaterSide==="number"
+     && (n===0 || (SEL.theaterSide>=0 && SEL.theaterSide<n))) return SEL.theaterSide;
+  return (typeof meta.phase==="number" && (n===0 || meta.phase<n)) ? meta.phase : 0;
+}
 /** 取「某一侧」对应的字段（场景定义 / 有没有）。
  *
  * ⚠️ 战区资产的候选卡是**两方共用**的一张表，但「场景自带 / 新增」的判断
@@ -3621,30 +3632,44 @@ function theaterSide(){ return (SEL && SEL.theaterSide) || "player"; }
  * `side` 省略 = 当前这一方。
  */
 function theaterSideField(u, key, side){
+  /* ⚠️ **U189**：数据源 = 服务端给的 `by_group[i]`（**每组一份**）⇒
+     「这一组有没有 / 场景自带不自带」都按**组下标**取，
+     不再经过「我方 / 敌方」的判断（那会把两边的参照值认反）。 */
   if(!u) return undefined;
-  const s = side||theaterSide();
-  const opp = (s==="opponent");
-  if(key==="scenario") return opp ? u.opponent_scenario : u.scenario;
-  if(key==="scenario_uses_total") return opp ? u.opponent_scenario_uses_total : u.scenario_uses_total;
-  if(key==="scenario_uses_turn") return opp ? u.opponent_scenario_uses_turn : u.scenario_uses_turn;
-  if(key==="in") return opp ? u.in_opponent : u.in_player;
-  if(key==="other_in") return opp ? u.in_player : u.in_opponent;
+  const idx = (typeof side==="number") ? side : theaterSide();
+  const bg = (Array.isArray(u.by_group) ? u.by_group[idx] : null);
+  if(!bg) return undefined;
+  if(key==="scenario") return !!bg.scenario;
+  if(key==="scenario_uses_total") return bg.uses_total;
+  if(key==="scenario_uses_turn") return bg.uses_turn;
+  if(key==="in") return !!bg.in;
+  if(key==="other_in"){
+    for(let i=0;i<u.by_group.length;i++){
+      if(i!==idx && u.by_group[i] && u.by_group[i].in) return true;
+    }
+    return false;
+  }
   return u[key];
 }
 /** 待应用明细里标出「是哪一方」—— 两边同名资产时字面完全一样 ⇒ 会撤错（U161）。 */
 function theaterSideLabel(sid){
-  const k = theaterSideKey(sid);
-  return k ? facCn(k) : theaterSideCn(sid);
+  /* ⚠️ **U189**：一律用**阵营名**（不再有「你这一方 / 对手那一方」）。
+     两边同名资产时字面完全一样 ⇒ 会撤错（U161）。 */
+  return theaterSideCn(sid);
 }
 /** 另一方（不是当前这一方）的阵营名（取不到 ⇒ 空串）。 */
 function theaterOtherCn(){
-  const other = (theaterSide()==="opponent") ? "player" : "opponent";
-  const k = theaterSideKey(other);
-  return k ? facCn(k) : "";
+  /* ⚠️ U189：另一组 = **组下标不等于当前组**的那一组。 */
+  const cur = theaterSide();
+  for(const sd of theaterSides()){
+    if(sd.index!==cur) return sd.key ? facCn(sd.key) : "";
+  }
+  return "";
 }
-/** 切换「你这一方 / 对手那一方」。 */
-function pickTheaterSide(sid){
-  SEL.theaterSide = (sid==="opponent") ? "opponent" : "player";
+/** 切换阵营页签（参数 = **组下标**）。 */
+function pickTheaterSide(idx){
+  /* ⚠️ U189：页签给的是**组下标**（= 阵营）⇒ 不做「我方 / 敌方」判断。 */
+  SEL.theaterSide = (typeof idx==="number") ? idx : 0;
   show("theater");
 }
 /** 页面上的阵营列表（来自 `theater_meta.sides`）。 */
@@ -3652,55 +3677,45 @@ function theaterSides(){
   const meta = (VIEW&&VIEW.theater_meta)||{};
   return (meta.sides&&meta.sides.length) ? meta.sides : [];
 }
-/** 某个阵营对应哪一侧（"player" / "opponent"）。
- *
- * ⚠️ **按组下标对齐，别用 `is_player` 布尔** ——
- * hotseat（双 `player: local`）时**两边都是玩家** ⇒ 布尔会把两个页签
- * 折叠成**同一个** ⇒ 第二个页签改的是第一方的组（U153）。
- */
-function theaterSideId(sd){
-  const meta = (VIEW&&VIEW.theater_meta)||{};
-  if(typeof meta.player_index==="number" && sd.index===meta.player_index) return "player";
-  if(typeof meta.opponent_index==="number" && sd.index===meta.opponent_index) return "opponent";
-  return sd.is_player ? "player" : "opponent";
+/** 某一组是哪个阵营（`allies` / `axis` / `soviet` …）；参数 = **组下标**。 */
+function theaterSideKey(idx){
+  /* ⚠️ U189：直接按 `index` 找 —— 不再绕「player / opponent」那一层。 */
+  const sd = theaterSides().find(x=>x.index===idx);
+  return sd ? (sd.key||"") : "";
 }
-/** 这一侧是哪个阵营（`allies` / `axis` / `soviet` …）。 */
-function theaterSideKey(sid){
-  const s = sid||theaterSide();
-  for(const sd of theaterSides()){
-    if(theaterSideId(sd)===s) return sd.key||"";
-  }
-  return "";
-}
-/** 两边都是玩家（hotseat / 双人同机）⇒ 页签改用**阵营名**。 */
-function theaterDualLocal(){
-  let n = 0;
-  for(const sd of theaterSides()){ if(sd.is_player) n++; }
-  return n > 1;
-}
-/** 当前那一方叫什么（"你这一方" / "对手那一方"；hotseat 时是阵营名）。 */
+/** 某一组叫什么 —— **一律用阵营名**（U189）。 */
 function theaterSideCn(sid){
-  const s = sid||theaterSide();
-  if(theaterDualLocal()){
-    const k = theaterSideKey(s);
-    if(k) return facCn(k);
-  }
-  return (s==="opponent") ? L("对手那一方") : L("你这一方");
+  /* ⚠️ **U189**：不再显示「你这一方 / 对手那一方」——
+     hotseat 下「我方」无从判断，而且那层判断曾经把两边的组认反过。
+     玩家看**阵营名**自己决定改哪一边。 */
+  const idx = (typeof sid==="number") ? sid : theaterSide();
+  const k = theaterSideKey(idx);
+  return k ? facCn(k) : L2("第 {0} 组", idx+1);
 }
 function theaterKey(asset){ return `theater_asset:${theaterSide()}:${asset}`; }
-/** 待应用条目的 key —— **带上阵营**。
+/** 待应用条目的 key —— **带上组下标**。
  *
- * ⚠️ `side` 必须与 params 里的 `side` **同一个** ——
- * 否则「待应用记在这一方、写盘写到另一方」（弹窗期间切了页签就会发生）。
+ * ⚠️ `side` 必须与 params 里的 `side` **同一个组** ——
+ * 否则「待应用记在这一组、写盘写到另一组」（弹窗期间切了页签就会发生）。
+ * ⚠️ 组下标从 **0** 起 ⇒ 判空要用 `undefined`，**不能用 `||`**（0 会被当成没有）。
  */
-function theaterAddKey(asset, side){ return `theater_asset_add:${side||theaterSide()}:${asset}`; }
-function theaterDelKey(asset){ return `theater_asset_remove:${theaterSide()}:${asset}`; }
-/** **指定那一方**的资产列表（存档里的原值）。 */
-function theaterSideAssetsOf(side){
-  return (side==="opponent" ? ((VIEW&&VIEW.theater_assets_opponent)||[])
-                             : ((VIEW&&VIEW.theater_assets)||[]));
+function theaterAddKey(asset, side){
+  const s = (side===undefined||side===null) ? theaterSide() : side;
+  return `theater_asset_add:${s}:${asset}`;
 }
-/** 当前选中那一方的资产列表（"player" = 你，"opponent" = 对手）。 */
+function theaterDelKey(asset, side){
+  const s = (side===undefined||side===null) ? theaterSide() : side;
+  return `theater_asset_remove:${s}:${asset}`;
+}
+/** **指定那一组**的资产列表（存档里的原值；参数 = 组下标）。 */
+function theaterSideAssetsOf(idx){
+  /* ⚠️ U189：数据源 = `theater_meta.groups[i]`（服务端给的**原始分组**）
+     ⇒ 显示的那一组 = 要写的那一组。 */
+  const meta = (VIEW&&VIEW.theater_meta)||{};
+  const g = (meta.groups && meta.groups[idx]) || [];
+  return Array.isArray(g) ? g : [];
+}
+/** 当前选中那一组（**组下标**）的资产列表。 */
 function theaterSideAssets(){
   return theaterSideAssetsOf(theaterSide());
 }
@@ -3759,8 +3774,9 @@ function theaterCur(asset){
 function theaterSet(asset, field, value){
   const a = theaterSideAssets().find(x=>x.asset===asset) || {};
   const cur = theaterCur(asset);
-  /* ⚠️ params 里带上 `side` ⇒ 核心库知道改**哪一方** */
-  const params = {asset, side:theaterSide(), to_use:cur.to_use,
+  /* ⚠️ params 里带上 `side` = **组下标** ⇒ 核心库改的就是**看到的那一组**
+     （U189：数字 side = 组下标，无歧义）。 */
+  const params = {asset, side:String(theaterSide()), to_use:cur.to_use,
                   uses_total:cur.uses_total, uses_turn:cur.uses_turn};
   params[field] = value;
   /* 按**字段**判断 —— 三个字段都回到存档原值了才撤掉整条待应用 */
@@ -3891,16 +3907,16 @@ function pageTheater(w){
   }
   const onCount = uni.filter(u=>theaterInCurrent(u.asset)).length;
   /* ⚠️ 战区资产的组 = **两个阵营各一组** ⇒ 页面加一个阵营切换，
-     两组都能改（以前只显示"当前 phase 那一组" ⇒ 敌方那组根本看不见）。 */
+     两组都能改（以前只显示"当前 phase 那一组" ⇒ 敌方那组根本看不见）。
+     ⚠️ **U189**：页签 = **阵营名**（组下标）⇒ 不再判断「我方 / 敌方」。 */
   const sides = (meta.sides && meta.sides.length) ? meta.sides : [];
   const curSide = theaterSide();
   const sideTabs = sides.length ? ('<div class="tabs">' + sides.map(sd=>{
-      const sid = theaterSideId(sd);
       const mark = sd.is_current ? L("（当前行动方）") : "";
       const tip = sd.key ? (L("阵营")+"：" + sd.key) : "";
-      return '<div class="tb ' + (sid===curSide ? "on" : "") + '"'
-        + ' onclick="pickTheaterSide(\'' + sid + '\')" title="' + esc(tip) + '">'
-        + esc(theaterSideCn(sid)) + esc(mark) + '</div>';
+      return '<div class="tb ' + (sd.index===curSide ? "on" : "") + '"'
+        + ' onclick="pickTheaterSide(' + sd.index + ')" title="' + esc(tip) + '">'
+        + esc(theaterSideCn(sd.index)) + esc(mark) + '</div>';
     }).join("") + '</div>') : "";
   const cards = uni.map(u=>{
     const asset = u.asset;
@@ -3928,7 +3944,7 @@ function pageTheater(w){
         </div></div>`, imgTag(theaterTex(asset), theaterCn(asset)), head, theaterSideField(u,"scenario")
             ? L("（场景定义里有，多半是已经用完 / 被删了）") : L("（场景本来就没有）"), theaterSideField(u,"other_in") ? (theaterOtherCn()
               ? L2("<div class=\"talt\">{0}有这项（他们能用）。</div>", esc(theaterOtherCn()))
-              : L("<div class=\"talt\">对手那一方有这项（他们能用）。</div>")) : "", editable?"":"disabled", jsq(asset), editable?L("添加这一项"):L("不在战斗中"));
+              : L("<div class=\"talt\">另一方有这项（他们能用）。</div>")) : "", editable?"":"disabled", jsq(asset), editable?L("添加这一项"):L("不在战斗中"));
     }
     return L2(`<div class="titem">
       {0}
@@ -4019,7 +4035,7 @@ function theaterRemove(asset){
     return;
   }
   setPending("theater_asset_remove", theaterDelKey(asset),
-    {asset:asset, side:theaterSide()},
+    {asset:asset, side:String(theaterSide())},
     L2("{0}：删除战区资产 {1}（当前可用 {2}，本场景剩余 {3}）", theaterSideLabel(),
        theaterCn(asset), cur.to_use, tot));
   show("theater");
@@ -4041,10 +4057,11 @@ function renderTheaterAddModal(){
   const M = MODAL; if(!M) return;
   const u = ((VIEW&&VIEW.theater_universe)||[]).find(x=>x.asset===M.asset) || {};
   const inf = (M.uses_total===null||M.uses_total===undefined);
-  /* ⚠️ 参照值按**这一方**的设计取（玩家 / 对手各有一份） */
-  const isOpp = (M.side||theaterSide())==="opponent";
-  const refTotal = isOpp ? u.opponent_scenario_uses_total : u.scenario_uses_total;
-  const refTurn  = isOpp ? u.opponent_scenario_uses_turn  : u.scenario_uses_turn;
+  /* ⚠️ **U189**：参照值按**这一组**的设计取（每组一份，`by_group`）。 */
+  const idx = (M.side===undefined||M.side===null) ? theaterSide() : M.side;
+  const bg = (Array.isArray(u.by_group) ? u.by_group[idx] : null) || {};
+  const refTotal = bg.uses_total;
+  const refTurn  = bg.uses_turn;
   openModal(L2(`<div class="mh">添加战区资产 · {0}
       <span class="ro">存进 games/&lt;场景&gt;/main.yml</span></div>
     <div class="mb">
@@ -4065,7 +4082,7 @@ function renderTheaterAddModal(){
     </div>
     <div class="mf"><button class="btn" onclick="closeModal()">取消</button>
       <button class="btn pri" onclick="theaterAddConfirm()">添加</button></div>`, esc(theaterCn(M.asset)), inf?L(`<span class="num inf">无限</span>`)
-            : `<input class="numin" id="mp_tot" type="text" inputmode="numeric" autocomplete="off" value="${M.uses_total}" style="width:72px">`, inf?L("设成数字"):L("改成无限"), inf?L("无限 = 这场战斗随便用"):(L("整场战斗一共能用几次") + '<span id="mp_budget_tip">' + theaterModalBudgetTipHTML() + '</span>'), theaterSideField(u,"scenario", M.side||theaterSide())
+            : `<input class="numin" id="mp_tot" type="text" inputmode="numeric" autocomplete="off" value="${M.uses_total}" style="width:72px">`, inf?L("设成数字"):L("改成无限"), inf?L("无限 = 这场战斗随便用"):(L("整场战斗一共能用几次") + '<span id="mp_budget_tip">' + theaterModalBudgetTipHTML() + '</span>'), theaterSideField(u,"scenario", idx)
         ? L2(`{2}<b>本来就有</b>这项战区资产（场景定义：每回合恢复 {0}，
            本场景剩余 {1}），现在存档里没有 —— 多半是已经用完了。`, refTurn, refTotal===null||refTotal===undefined
              ? L("无限") : refTotal, esc(theaterSideCn(M.side)))
@@ -4097,7 +4114,8 @@ function theaterAddConfirm(){
      弹窗期间切了阵营页签也不能串。 */
   const label = L2("{0}：添加战区资产 {1}（每回合恢复 {2}，本场景剩余 {3}）",
     theaterSideLabel(M.side), theaterCn(M.asset), ut, tot===null?L("无限"):tot);
-  stageTheaterAssetAdd(M.asset, M.side||theaterSide(), tot, ut, label);
+  const idx = (M.side===undefined||M.side===null) ? theaterSide() : M.side;
+  stageTheaterAssetAdd(M.asset, idx, tot, ut, label);
   closeModal();
 }
 /* 挂一条「添加战区资产」的待应用。
@@ -4109,7 +4127,7 @@ function theaterAddConfirm(){
 function stageTheaterAssetAdd(asset, side, tot, ut, label){
   dropPendingKind("theater_asset_add", theaterAddKey(asset, side));
   if(!theaterSideAssetsOf(side).some(x=>x.asset===asset)){
-    dropPendingKind("theater_asset_remove", theaterDelKey(asset));
+    dropPendingKind("theater_asset_remove", theaterDelKey(asset, side));
   }
   setPending("theater_asset_add", theaterAddKey(asset, side),
     {asset:asset, side:side, uses_total:tot, uses_turn:ut},
@@ -5838,6 +5856,8 @@ async function openSave(sid){
     const data = await api("/api/view/" + encOnce(sid));
     if(token !== SAVE_TOKEN) return;          /* 已经换存档了 ⇒ 丢弃这份 */
     VIEW = data;
+    /* ⚠️ U189：换存档 ⇒ 战区资产的组下标重置（默认 = 当前行动方那一组）。 */
+    SEL.theaterSide = undefined;
   } catch(e) {
     if(token !== SAVE_TOKEN) return;
     const r = document.getElementById("rows");

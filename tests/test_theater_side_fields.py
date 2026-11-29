@@ -32,9 +32,11 @@ class TheaterSideFieldTest(unittest.TestCase):
                            encoding="utf-8", newline="").read()
 
     def test_the_helper_exists_and_knows_both_sides(self):
+        """字段按**组下标**取（U189：服务端给的 `by_group`，每组一份）。"""
         self.assertIn("function theaterSideField(u, key, side)", self.html)
-        self.assertIn("u.opponent_scenario : u.scenario", self.html)
-        self.assertIn("opp ? u.in_player : u.in_opponent", self.html)
+        self.assertIn("u.by_group[idx]", self.html,
+                      "取值没按组下标 ⇒ 显示的可能不是要写的那一组")
+        self.assertIn("u.by_group[i]", self.html)
 
     def test_the_badges_use_the_current_side(self):
         """① 徽章不再直接读 `u.scenario`。"""
@@ -58,9 +60,11 @@ class TheaterSideFieldTest(unittest.TestCase):
             self.html)
 
     def test_the_add_modal_uses_its_own_recorded_side(self):
-        """③ 弹窗按**弹窗记录的那一方**取（切页签也不串）。"""
+        """③ 弹窗按**弹窗记录的那一组**取（切页签也不串；U189：组下标 0 不能用 `||`）。"""
+        self.assertIn('theaterSideField(u,"scenario", idx)', self.html)
         self.assertIn(
-            'theaterSideField(u,"scenario", M.side||theaterSide())', self.html)
+            "const idx = (M.side===undefined||M.side===null) ? theaterSide() : M.side;",
+            self.html)
 
     def test_the_other_side_hint_uses_the_faction_name(self):
         """④ 另一方用**阵营名**（双 local 时「对手那一方」是错的）。"""

@@ -994,6 +994,13 @@ def _theater_universe_of(save, catalog) -> tuple[list, dict]:
     scenario = _scenario_of(player_idx)          # 玩家那一方
     scenario_opp = _scenario_of(opponent_idx)    # 对手那一方
 
+    # ⚠️ **U189**：**每组一份**的场景设计。
+    #   组下标 = **phase** 下标（引擎：`self.theater_assets[self.phase]`），
+    #   而 phase 的行动方 = `turn_seq[phase]` ⇒ **组 i 的主人是 `turn_seq[i]`**
+    #   （`theater_owner_keys`）⇒ 参照值必须**按组**取，
+    #   不能按 `factions` 字典顺序认组（那会把两边的设计认反）。
+    scenario_groups = [_scenario_of(i) for i in range(len(groups))]
+
     universe = []
     for it in catalog.theater_asset_universe():
         name = str(it.get("asset"))
@@ -1002,6 +1009,15 @@ def _theater_universe_of(save, catalog) -> tuple[list, dict]:
         universe.append({
             "asset": name,
             "has_texture": bool(it.get("has_texture")),
+            # ⚠️ **U189**：**每组一份**的候选信息（按组下标）。
+            #   界面按**组下标**寻址 ⇒ 「显示的那一组」= 「写盘的那一组」，
+            #   不再经过「我方 / 敌方」的判断。
+            "by_group": [{
+                "in": any(x.get("asset") == name for x in (groups[i] or [])),
+                "scenario": name in (scenario_groups[i] or {}),
+                "uses_total": ((scenario_groups[i] or {}).get(name) or {}).get("uses_total"),
+                "uses_turn": ((scenario_groups[i] or {}).get(name) or {}).get("uses_turn"),
+            } for i in range(len(groups))],
             # **玩家那一方 / 对手那一方**（旧的 in_current / in_other
             #        保留为别名，语义同步改成"两方"）
             "in_player": cur is not None,

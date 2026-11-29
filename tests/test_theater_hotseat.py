@@ -160,7 +160,7 @@ class HotseatServerDataTest(unittest.TestCase):
 
 
 class HotseatFrontendTest(unittest.TestCase):
-    """④⑤ 界面：页签按组下标对齐；双 local 时用阵营名。"""
+    """④⑤ 界面：页签按组下标对齐；标签**一律用阵营名**（U189）。"""
 
     @classmethod
     def setUpClass(cls):
@@ -168,17 +168,22 @@ class HotseatFrontendTest(unittest.TestCase):
                            encoding="utf-8", newline="").read()
 
     def test_the_tabs_are_aligned_by_group_index(self):
-        self.assertIn("function theaterSideId(sd)", self.html)
-        self.assertIn("const sid = theaterSideId(sd);", self.html)
-        self.assertNotIn('const sid = sd.is_player ? "player" : "opponent";',
-                         self.html,
+        """页签按**组下标**对齐（U189：页签直接用 `sd.index`，不再绕 player/opponent）。"""
+        self.assertIn('(sd.index===curSide ? "on" : "")', self.html)
+        self.assertIn("pickTheaterSide(' + sd.index + ')", self.html)
+        self.assertNotIn('sd.is_player ? "player" : "opponent"', self.html,
                          "页签还在用 is_player 布尔 ⇒ hotseat 两个页签会折叠成一个")
 
-    def test_the_side_id_falls_back_to_the_group_indexes(self):
-        self.assertIn("meta.player_index", self.html)
-        self.assertIn("meta.opponent_index", self.html)
+    def test_the_selected_side_is_the_group_index_itself(self):
+        """U189：选中项就是**组下标** ⇒ 写盘目标 = 看到的那一组。"""
+        self.assertIn('SEL.theaterSide = (typeof idx==="number") ? idx : 0;',
+                      self.html)
+        self.assertIn("side:String(theaterSide())", self.html,
+                      "写盘没带组下标 ⇒ 写盘目标可能与看到的那组不是同一组")
 
     def test_both_local_tabs_use_the_faction_name(self):
-        self.assertIn("function theaterDualLocal()", self.html)
+        """页签**一律用阵营名**（U189：不再显示「你这一方 / 对手那一方」）。"""
         self.assertIn("facCn(k)", self.html,
-                      "双 local 时两个页签都叫「你这一方」⇒ 分不清")
+                      "页签不用阵营名 ⇒ 分不清是哪一边")
+        self.assertNotIn('L("你这一方")', self.html,
+                         "战区资产页还在说「你这一方」⇒ hotseat 下会认错边")

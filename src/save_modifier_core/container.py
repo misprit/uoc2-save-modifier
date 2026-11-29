@@ -90,16 +90,47 @@ def theater_assets_flat(groups: list[dict[str, dict]]) -> dict[str, dict]:
     return out
 
 
+def theater_owner_keys(battle_data: Any) -> list[str]:
+    """第 i 组（`theater_assets[i]`）**属于哪个阵营**（U144）。
+
+    ⚠️ **U189（根因修复）**：组下标 = **phase** 下标，而 **phase 的行动方 =
+    `turn_seq[phase]`** ⇒ **组 i 的主人是 `turn_seq[i]`**，
+    **不是 `factions` 字典的第 i 项**。
+
+    引擎证据（`lib/uoc2/state/game/game.pyc`）：
+    * `Game.new`：`faction = self.turn_seq[phase]`（偏移 1686–1722）；
+    * `Game.get_theater_asset_uses` / `spend_theater_asset` /
+      `theater_assets_start_turn`：读的都是 `self.theater_assets[self.phase]`。
+
+    ⚠️ **实测反例**：`Moscow-Conference1-2.usg`（rostov_offensive）里
+    `factions = [axis, soviet]` 而 `turn_seq = [soviet, axis]`
+    ⇒ 第 0 组属于 **soviet（本地玩家）**、第 1 组属于 **axis（电脑）**
+    ⇒ 按字典顺序认「我方」会把**电脑那组**当成自己的 ⇒ **改我方 = 改敌方**。
+
+    `turn_seq` 缺失 / 长度对不上 / 含未知阵营 ⇒ 退回 `factions` 的字典顺序（**不猜**）。
+    """
+    if not isinstance(battle_data, dict):
+        return []
+    fac = battle_data.get("factions")
+    if not isinstance(fac, dict) or not fac:
+        return []
+    seq = battle_data.get("turn_seq")
+    if isinstance(seq, list) and len(seq) == len(fac):
+        keys = [str(k) for k in seq]
+        if all(k in fac for k in keys):
+            return keys
+    return [str(k) for k in fac.keys()]
+
+
 def theater_sides(battle_data: Any) -> list[dict]:
     """这场战斗里 `theater_assets` 的**两组分别属于哪一方**（U143）。
 
     ⚠️ **U143（重要更正）**：这两组**不是"两个阶段"，而是「两个阵营各一组」**：
 
-    * 战斗 `main.yml` 的 `factions` 是**有序字典**，第 i 项 = 第 i 组的拥有者，
-      每项里 `player: local` / `player: ai` **直接标出哪一方是玩家**；
-    * `phase` = **现在轮到哪一方**（游戏读 `theater_assets[self.phase]`）；
-    * 字节码旁证：AI 代码 `is_ai = (self.phase != game.phase)`
-      ⇒ **phase ⇔ 阵营**，不是时间上的阶段。
+    * 每组属于哪个阵营 = **`turn_seq` 的第 i 项**（U189，见 `theater_owner_keys`）；
+    * `factions` 只用来读「这一方是不是玩家」（`player: local`）；
+    * `phase` = **现在轮到哪一方**（游戏读 `theater_assets[self.phase]`）
+      ⇒ `is_current` = `phase == 组下标`。
 
     返回 `[{"key": 阵营名, "index": 组下标, "is_player": bool,
     "is_current": bool}]`；`factions` 缺失（旧存档 / 夹具）⇒ 空列表。
@@ -111,7 +142,7 @@ def theater_sides(battle_data: Any) -> list[dict]:
     if not isinstance(fac, dict) or not fac:
         return out
     phase = battle_data.get("phase")
-    for i, key in enumerate(fac.keys()):
+    for i, key in enumerate(theater_owner_keys(battle_data)):
         info = fac.get(key)
         info = info if isinstance(info, dict) else {}
         out.append({
@@ -157,20 +188,20 @@ def theater_group_index(battle_data: Any, side: str = "player") -> int:
     ⇒ 两个页签都改第 0 组（**改错条目**），第二方那组永远改不到。
     ⇒ 现在改成取「玩家那一方**之外**的那一侧」。
     """
+    # ⚠️ **数字 = 组下标，先判**（U189）：界面一律按组下标寻址 ⇒
+    #   **不需要 `factions`**（数字没有歧义，不需要猜「这是哪一方」）。
+    #   旧存档 / 合成夹具（没有 `factions`）也必须能按组写盘。
+    theater0 = (battle_data or {}).get("theater_assets")
+    n_groups = len(theater0) if isinstance(theater0, list) else 0
+    if isinstance(side, bool):
+        pass
+    elif isinstance(side, int):
+        return side if 0 <= side < n_groups else 0
+    elif isinstance(side, str) and side.strip().isdigit():
+        n = int(side.strip())
+        return n if 0 <= n < n_groups else 0
     sides = theater_sides(battle_data)
     if sides:
-        # 数字 = **组下标**（界面按组寻址；越界 ⇒ 退回第 0 组，不猜）
-        n_groups = len(sides)
-        theater0 = (battle_data or {}).get("theater_assets")
-        if isinstance(theater0, list):
-            n_groups = len(theater0)
-        if isinstance(side, bool):
-            pass
-        elif isinstance(side, int):
-            return side if 0 <= side < n_groups else int(sides[0]["index"])
-        elif isinstance(side, str) and side.strip().isdigit():
-            n = int(side.strip())
-            return n if 0 <= n < n_groups else int(sides[0]["index"])
         if side == "current":
             for sd in sides:
                 if sd["is_current"]:
