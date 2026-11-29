@@ -2964,6 +2964,19 @@ function hqDetailHTML(h){
   /* ⚠️ 卡车数走的是 **hq_trucks** 这个 kind（不是 hq_field）——
      显示与入队必须用同一个 kind + key，否则改了界面不刷新（U35 实测）。 */
   const tr = pendingVal("hq_trucks", `hq_trucks:${h.id}`, h.trucks||0);
+  /* U193：本回合是否已移动（战役层根 hqs.yml 的 moved 字段）。
+     只在**战斗进行中**有意义 —— 回合开始游戏自己会把它复位（Game.set_hqs_data）。
+     存档里没有这个字段（旧档 / 名册档）时按「未移动」显示。 */
+  const moved = pendingVal("hq_field", hqKey(h.id,"moved"), (h.moved===true));
+  const inBattle = !!(VIEW&&VIEW.in_battle);
+  const movedCard = inBattle ? `<div class="stat">
+        <div class="lb"><span>${L("本回合是否已移动")}</span><span class="hintw">${L("两态")}</span></div>
+        <div class="v"><div class="lvlrow">
+          <button class="lvlbtn${moved?"":" on"}" onclick="setHqMoved(${h.id},false)">${L("未移动")}</button>
+          <button class="lvlbtn${moved?" on":""}" onclick="setHqMoved(${h.id},true)">${L("已移动")}</button>
+        </div></div>
+        <div class="hintline">${L("已移动 = 本回合不能再移动；回合开始游戏会复位")}</div>
+      </div>` : "";
   const trucks = [];
   for(let i=1;i<=5;i++){
     const on = i<=tr;
@@ -2996,6 +3009,7 @@ function hqDetailHTML(h){
         <div class="cphint">补给 <span class="spin" id="h_sup_{10}"></span>
           （游戏范围 0–3）</div>
       </div>
+      {19}
     </div>
   </div>
 
@@ -3012,7 +3026,7 @@ function hqDetailHTML(h){
       <span class="n">{16}</span></div>
   </div>
   {17}`, h.id, esc(pendingVal("hq_field", hqKey(h.id,"name_brief"),
-        h.name_cn||h.name_brief||(L("总部 ")+h.id))), h.id, esc(hqGeneralCn(h.general)), h.id, xp, h.id, xt, h.id, h.id, h.id, trucks.join(""), tr?tr:L("—（存档没记）"), tr?TRUCK_RANGE[tr-1]:"—", SEL.hqTab!=="fp"?'on':'', SEL.hqTab==="fp"?'on':'', projectedPool(h).length, SEL.hqTab==="fp" ? hqPoolHTML(h) : hqMatrixHTML(h), L("经验与目标由游戏动态计算，不能手改 —— 想升级请直接改下面的分支等级 / 技能"));
+        h.name_cn||h.name_brief||(L("总部 ")+h.id))), h.id, esc(hqGeneralCn(h.general)), h.id, xp, h.id, xt, h.id, h.id, h.id, trucks.join(""), tr?tr:L("—（存档没记）"), tr?TRUCK_RANGE[tr-1]:"—", SEL.hqTab!=="fp"?'on':'', SEL.hqTab==="fp"?'on':'', projectedPool(h).length, SEL.hqTab==="fp" ? hqPoolHTML(h) : hqMatrixHTML(h), L("经验与目标由游戏动态计算，不能手改 —— 想升级请直接改下面的分支等级 / 技能"), movedCard);
 }
 
 function pageHqs(w){
@@ -3070,6 +3084,18 @@ function bindHqControls(h){
            ⇒ 焦点丢失、第二个字打不进去）。待应用清单由 `queueEdit` 自己刷新。 */
       }});
   });
+}
+
+/* U193：切换总部的「本回合是否已移动」。
+   走 hq_field 通道（核心库白名单里有 moved）⇒ 写的是战役层根 hqs.yml 的布尔字段。
+   ⚠️ `base` 必须是**存档原值**（queueEdit 的约定：值等于原值就撤掉这条待应用）。 */
+function setHqMoved(id, v){
+  const h = (VIEW.hqs||[]).find(x=>x.id===id); if(!h) return;
+  const base = (h.moved===true);
+  queueEdit("hq_field", hqKey(id,"moved"),
+    {hq_id:id, field:"moved", value:!!v}, base, !!v,
+    L2("总部 {0} 本回合是否已移动", id));
+  SEL.hqs = id; refreshHqLocal(id, true);
 }
 
 function renameHq(id){

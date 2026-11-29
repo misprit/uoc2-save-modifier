@@ -1913,6 +1913,11 @@ class TestU49LayoutAndLegality(unittest.TestCase):
 
         U191：再加「补给来源」卡（0 标准 / 1 HQ 应急 / 2 空中 / 3 敌方）⇒
         卡片 7 → 8、hintline 9 → 10（仍是每卡一行）。
+
+        U192：抬头并进网格 ⇒ +1 张「单位信息」卡 ⇒ 卡片 8 → 9、hintline 10 → 11。
+
+        U193：**总部详情**多了「本回合是否已移动」卡（两态开关，战斗外不显示）⇒
+        它也带一行提示 ⇒ hintline 11 → 12（单位详情那 9 张卡不变）。
         """
         # U54：兵力卡**删掉数值区**，改成一条血量条 + 一行颜色含义说明
         # ⇒ 两张卡都是「标签 / 内容 / 提示」三行
@@ -1921,7 +1926,8 @@ class TestU49LayoutAndLegality(unittest.TestCase):
         # U190：+1 张卡（补给）⇒ 卡 6 → 7，hintline 8 → 9
         # U191：+1 张卡（补给来源）⇒ 卡 7 → 8，hintline 9 → 10
         # U192：抬头并进网格 ⇒ +1 张「单位信息」卡（卡 8 → 9，hintline 10 → 11）
-        self.assertEqual(self.html.count('class="hintline"'), 11)
+        # U193：总部详情 +1 张「本回合是否已移动」卡（带一行提示）⇒ hintline 11 → 12
+        self.assertEqual(self.html.count('class="hintline"'), 12)
         # U74：class 变成占位符 `class="blood{7}"`
         self.assertIn('class="blood{', self.html)
         self.assertNotIn('id="sp_tot_${u.id}"', self.html)

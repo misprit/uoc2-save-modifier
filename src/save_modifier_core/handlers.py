@@ -108,6 +108,12 @@ HQ_FIELD_ALLOWED = {
     "cp", "max_cp", "supply",
     "trucks", "prisoners", "loss_count", "intels_revealed",
     "name_brief", "name_full",
+    # U193：总部「本回合是否已移动」（moved）——
+    # 战役层根 hqs.yml 的字段（campaign_hq_schema：Required(bool, default=False)）。
+    # 语义：HQMove.check_action 里 if hq.moved: raise "HQ already moved in this turn!"
+    # => 置 True = 该总部本回合不能再移动；置 False = 允许它再移动一次。
+    # 布尔字段（不是整数）=> 校验走 HQ_FIELD_BOOL 那条分支。
+    "moved",
 }
 
 #: 总部经验与经验目标不可改（游戏每次战役推进都重算，写了也白写）。
@@ -122,6 +128,12 @@ HQ_XP_FIELDS = ("xp", "xp_target")
 
 #: 总部里**是字符串**的字段（其余都是整数）
 HQ_FIELD_TEXT = {"name_brief", "name_full"}
+
+#: 总部里**是布尔**的字段（U193：moved = 本回合是否已移动）
+#:
+#: 取证：游戏的 campaign_hq_schema 里 "moved": Required(bool, default=False)
+#: （state/entities/data_validation/hq.pyc）=> 写 True/False 合法，存档不会打不开。
+HQ_FIELD_BOOL = {"moved"}
 
 #: 总部的五个分支（§7.4）
 HQ_BRANCHES = ("engineering", "force_pool", "intel", "logistics", "operations")
@@ -1016,6 +1028,14 @@ def _hq_field(w, e: Edit) -> Outcome:
         if isinstance(value, str) and not value.strip():
             oc.errors.append(f"{field} 不能是空字符串")
             return oc
+    elif field in HQ_FIELD_BOOL:
+        # 布尔字段（U193：moved）—— 游戏 schema 是 bool，
+        # 写 0/1 会被 voluptuous 拒（bool 不接受 int）=> 这里硬拦。
+        if not isinstance(value, bool):
+            oc.errors.append(
+                f"总部 {hq_id} 的本回合是否已移动（moved）必须是 True / False"
+                f"（布尔），收到 {value!r}")
+            return oc
     elif not isinstance(value, int) or isinstance(value, bool) or value < 0:
         oc.errors.append(f"{field} 必须是非负整数，收到 {value!r}")
         return oc
@@ -1050,7 +1070,13 @@ def _hq_field(w, e: Edit) -> Outcome:
     old = hq.get(field)
     hq[field] = value
     w.touch("hqs.yml")
-    oc.summary = f"总部 {hq_id} 的 {field}：{old} → {value}"
+    if field == "moved":
+        old_cn = "已移动" if old else "未移动"
+        new_cn = "已移动" if value else "未移动"
+        oc.summary = (f"总部 {hq_id} 的本回合是否已移动（moved）："
+                      f"{old_cn} → {new_cn}")
+    else:
+        oc.summary = f"总部 {hq_id} 的 {field}：{old} → {value}"
     # ⚠️ 同单位 —— 战役地图显示的是**名册**那份（`document/hqs.yml`）。
     if field in ("name_brief", "name_full"):
         _apply_rename(hq, field, value)

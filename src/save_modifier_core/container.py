@@ -356,6 +356,16 @@ class HqView:
     persistent: bool | None = None
     overrun: bool | None = None
     turn_disbanded: bool | None = None
+    #: **本回合是否已移动**（U193）——
+    #:
+    #: 取证：战役层根 hqs.yml 的字段（campaign_hq_schema：
+    #: Required(bool, default=False)）；引擎 HQMove.check_action 里
+    #: if hq.moved: raise "HQ already moved in this turn!"
+    #: => 置 True = 该总部本回合不能再移动；置 False = 允许它再移动一次。
+    #:
+    #: 只在**战斗进行中**才有意义 —— 回合开始游戏自己会把它复位
+    #: （Game.set_hqs_data）。
+    moved: bool | None = None
 
     @property
     def display_name(self) -> str:
@@ -989,6 +999,7 @@ class Save:
                 persistent=h.get("persistent"),
                 overrun=h.get("overrun"),
                 turn_disbanded=h.get("turn_disbanded"),
+                moved=h.get("moved"),
             )
             for h in self.root_hqs()
             if isinstance(h.get("id"), int)

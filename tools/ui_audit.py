@@ -249,6 +249,29 @@ WALK = r"""
     await step('总部页-切标签', async()=>{ pickHqTab('fp'); await sleep(400); });
     await step('总部页-切回标签', async()=>{ pickHqTab('mx'); await sleep(400); });
     await step('总部页-卡车', async()=>{ if(h) hqTrucks(h.id, 4); await sleep(400); });
+    /* U193：总部「本回合是否已移动」两态开关（**只在战斗中显示**）。
+       真点 ⇒ 进待应用 ⇒ 点回原值 ⇒ 待应用撤掉。 */
+    await step('总部页-本回合是否已移动', async()=>{
+      if(!h) return;
+      const btns = Array.from(document.querySelectorAll('#work .hqcards button.lvlbtn'));
+      const movedBtn = btns.find(b=>b.textContent.trim()==='已移动');
+      const freeBtn  = btns.find(b=>b.textContent.trim()==='未移动');
+      if(!movedBtn && !freeBtn) return;   /* 不在战斗里 ⇒ 这张卡不显示 ⇒ 跳过 */
+      if(!movedBtn || !freeBtn) throw new Error('「已移动 / 未移动」两个按钮只找到一个');
+      const key = 'hq_field:'+h.id+':moved';
+      const hq0 = (VIEW.hqs||[]).find(x=>x.id===h.id);
+      const wasMoved = !!(hq0 && hq0.moved===true);
+      const target = wasMoved ? freeBtn : movedBtn;
+      const back    = wasMoved ? movedBtn : freeBtn;
+      target.click(); await sleep(500);
+      const p = (PENDING||[]).find(x=>x.kind==='hq_field' && x.key===key);
+      if(!p) throw new Error('点「已移动 / 未移动」没进待应用');
+      if(p.params.field!=='moved') throw new Error('待应用里的字段不是 moved');
+      if(p.params.value!==!wasMoved) throw new Error('待应用里的值不对');
+      back.click(); await sleep(500);
+      if((PENDING||[]).find(x=>x.kind==='hq_field' && x.key===key))
+        throw new Error('点回原值后待应用没撤掉');
+    });
     await step('总部页-分支等级', async()=>{ if(h) hqBranchLevel(h.id,'intel',1); await sleep(400); });
     await step('总部页-压制', async()=>{ if(h) hqSuppress(h.id,'intel',1); await sleep(400); });
     await step('总部页-兵库加条目', async()=>{ if(h) openHqPoolModal(h.id); await sleep(400);
