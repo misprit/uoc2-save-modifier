@@ -1920,7 +1920,8 @@ class TestU49LayoutAndLegality(unittest.TestCase):
         # U102：作战标记卡 +2 行提示（互斥 / 冲突）⇒ 6 → 8
         # U190：+1 张卡（补给）⇒ 卡 6 → 7，hintline 8 → 9
         # U191：+1 张卡（补给来源）⇒ 卡 7 → 8，hintline 9 → 10
-        self.assertEqual(self.html.count('class="hintline"'), 10)
+        # U192：抬头并进网格 ⇒ +1 张「单位信息」卡（卡 8 → 9，hintline 10 → 11）
+        self.assertEqual(self.html.count('class="hintline"'), 11)
         # U74：class 变成占位符 `class="blood{7}"`
         self.assertIn('class="blood{', self.html)
         self.assertNotIn('id="sp_tot_${u.id}"', self.html)
@@ -2147,12 +2148,12 @@ class TestU58UnitsPageTweaks(unittest.TestCase):
 
     def test_detail_title_is_not_squeezed_vertically(self):
         """窄栏时详情标题不许被挤成竖排（「第21步兵师」一字一行）
-        ⇒ 数字卡整块换到第二行（容器查询按**栏宽**判，不按窗口宽）。"""
+        ⇒ U192：抬头**并进卡片网格** —— 名字在「单位信息」卡里，卡片按栏宽换行。"""
         self.assertIn("container-type:inline-size", self.html)
-        head = self.html.split("\n.dhead{")[1].split("}")[0]
-        self.assertIn("flex-wrap:wrap", head)
         self.assertIn("@container (max-width:760px)", self.html)
-        self.assertIn(".dhead .stats{flex:1 1 100%;width:auto}", self.html)
+        self.assertIn(".dhead .stats{width:100%}", self.html)
+        self.assertIn('class="stat unitinfo"', self.html)
+        self.assertIn(".stats .unitinfo .dtitle{font-size:16px}", self.html)
 
 
 # =====================================================================
@@ -2264,11 +2265,12 @@ class TestU63AvatarCentering(unittest.TestCase):
         """列表行与详情抬头都用 `avaImg`（而不是普通 imgTag）。"""
         self.assertIn("function avaImg(type, alt, box)", self.html)
         # U65 起两处头像框尺寸不同（列表 58 / 详情 84），分别断言
+        # U192：详情抬头改成「单位信息」卡 ⇒ 头像框 84 → 48（AVA_BOX_UNITCARD）
         # U74：整行模板被包成 L2() ⇒ 外层 div 变成占位符，改按 avaImg 调用计数
         self.assertEqual(self.html.count(
             "avaImg(u.type, unitCn(u.type), AVA_BOX_LIST)"), 1)
         self.assertEqual(self.html.count(
-            "avaImg(u.type, unitCn(u.type), AVA_BOX_DETAIL)"), 1)
+            "avaImg(u.type, unitCn(u.type), AVA_BOX_UNITCARD)"), 1)
 
 
 # =====================================================================
@@ -2360,7 +2362,7 @@ class TestU65UnitBloodPartialRefresh(unittest.TestCase):
     def test_avatar_position_is_inlined_at_build_time(self):
         """头像定位**在生成时就写进 style**（内容框已知 ⇒ 首帧就位 ⇒ 重绘不闪不跳）。"""
         self.assertIn("function avaStyle(type, box)", self.html)
-        self.assertIn("const AVA_BOX_LIST = 58, AVA_BOX_DETAIL = 84;", self.html)
+        self.assertIn("const AVA_BOX_LIST = 58, AVA_BOX_UNITCARD = 48;", self.html)
         self.assertIn("transform:translate(${tx}px,${ty}px) scale(${k})", self.html)
 
     def test_bbox_cache_carries_image_size(self):

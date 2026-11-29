@@ -370,17 +370,26 @@ table.list td.k{color:var(--muted)}
   border:1px solid var(--stage-edge);display:grid;place-items:center;overflow:hidden;flex:none}
 /* 详情抬头 */
 .detail{padding:14px}
-/* 详情抬头 —— 窄栏时数字卡**整块换到第二行**，不许把标题挤成竖排
-   （原来 `.dhead` 不换行 + `.stats` 固定 440px ⇒ 栏宽不够时标题被压成
-    「第21步兵师」一字一行）。用**容器查询**按**栏宽**判，不按窗口宽。 */
-.dhead{display:flex;gap:16px;align-items:stretch;flex-wrap:wrap;container-type:inline-size}
-.dhead .ava{width:84px;height:84px;flex:none;align-self:center}
-.dhead .idblk{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;justify-content:center}
-.dhead .vsep{width:1px;background:var(--border);flex:none}
-.dhead .stats{flex:none;width:440px}
+/* 详情抬头 —— U192：抬头**并进卡片网格**。
+   原来头像/名字在左、卡片在右（`.stats` 写死 440px）⇒ 左边一大片空白，
+   右边的卡片又挤成两列、栏宽变了也不自适应。
+   现在 8 张卡（单位信息 / 兵力 / 经验 / 工事等级 / 移动力 / 行动力 / 补给 /
+   补给来源）在**同一个网格**里顺次排列 ⇒ 按栏宽自动换行，不留空白。 */
+.dhead{container-type:inline-size}
+.dhead .stats{width:100%}
+/* 「单位信息」卡 —— 头像 + 名字，**整行通栏**（U192b）：
+   剩下 8 张值卡按列数均分 ⇒ 任何栏宽下都不会出现「落单的一张卡」。
+   内部：标签行 / 内容行（头像 + 名字 … 右侧 类型 · 国籍）/ 提示行。 */
+.stats .unitinfo{grid-column:1/-1}
+.stats .unitinfo .uinfo{display:flex;gap:10px;align-items:center;margin-top:2px;min-width:0}
+.stats .unitinfo .ava{width:48px;height:48px;flex:none}
+.stats .unitinfo .idblk{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:center}
+.stats .unitinfo .dtitle{font-size:16px}
+.stats .unitinfo .umeta{margin-left:auto;flex:none;font-size:12.5px;color:var(--muted);
+  font-family:var(--mono);text-align:right}
 @container (max-width:760px){
-  .dhead .vsep{display:none}
-  .dhead .stats{flex:1 1 100%;width:auto}
+  /* 窄栏 ⇒ 卡片窄一点（两列），别把内容挤扁 */
+  .dhead .stats{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
 }
 .dtitle{font-size:19px;font-weight:700;color:var(--accent-dark);display:flex;align-items:center;gap:8px;
   flex-wrap:wrap}
@@ -1516,8 +1525,8 @@ function imgTag(p, alt, cls){
    直接 contain 进方框 ⇒ 人物不在正中、还被压小。
    ⇒ 运行时量一次 alpha 内容框，把内容 contain 到方框正中；按类型缓存。 */
 const AVA_BBOX = {};                 /* type -> {x0,y0,x1,y1,w,h} 或 null（量不出来） */
-/* 头像框的边长 —— **必须与 CSS 一致**（`.ava` 58px / `.dhead .ava` 84px）。 */
-const AVA_BOX_LIST = 58, AVA_BOX_DETAIL = 84;
+/* 头像框的边长 —— **必须与 CSS 一致**（`.ava` 58px / 单位信息卡 48px）。 */
+const AVA_BOX_LIST = 58, AVA_BOX_UNITCARD = 48;
 /** 内容框已知 ⇒ **生成时就写好定位**（首帧就位 ⇒ 整页重绘时不再闪、不跳）。 */
 function avaStyle(type, box){
   const bb = AVA_BBOX[type];
@@ -2434,14 +2443,19 @@ function unitDetailHTML(u){
     : L("读取中");
 
   return L2(`<div class="dhead">
-    <div class="ava">{0}</div>
-    <div class="idblk">
-      <div class="dtitle" id="dtitle_{1}">{2}
-        <span class="edit" onclick="renameUnit({3})">改名</span></div>
-      <div class="dsub">{4} · 编制只读 · {5}</div>
-    </div>
-    <div class="vsep"></div>
     <div class="stats">
+      <div class="stat unitinfo">
+        <div class="lb"><span>单位信息</span><span class="hintw">编制只读</span></div>
+        <div class="uinfo">
+          <div class="ava">{0}</div>
+          <div class="idblk">
+            <div class="dtitle" id="dtitle_{1}">{2}
+              <span class="edit" onclick="renameUnit({3})">改名</span></div>
+          </div>
+          <div class="umeta">{4} · {5}</div>
+        </div>
+        <div class="hintline">名称可改；其余在下面的卡片里</div>
+      </div>
       <div class="stat">
         <div class="lb"><span>兵力</span><span class="capw">上限 {6}</span></div>
         <div class="blood{7}" id="sp_blood_{8}"
@@ -2475,7 +2489,7 @@ function unitDetailHTML(u){
       <div class="specslots" id="specslots_{1}">{16}</div>
       <div class="specpool"><div class="poolflat">{17}</div></div>
     </div>
-  </div>`, avaImg(u.type, unitCn(u.type), AVA_BOX_DETAIL), u.id, esc(pendingVal("unit_field", uKey(u.id,"name_brief"),
+  </div>`, avaImg(u.type, unitCn(u.type), AVA_BOX_UNITCARD), u.id, esc(pendingVal("unit_field", uKey(u.id,"name_brief"),
         u.name_cn||u.name_brief||u.name_full||(L("单位 ")+u.id))), u.id, esc(u.type||"—"), esc(natCn(ut.nationality)), max||"—", bloodDirty?' dirty':'', u.id, pips, u.id, xp, specs.length, u.max_spec||ut.max_spec||3, esc(scopeTip), SEL.fullPool?'checked':'', slots, poolHTML, unitCombatFieldsHTML(u));
 }
 
