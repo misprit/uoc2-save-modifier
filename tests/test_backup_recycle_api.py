@@ -49,7 +49,13 @@ class BackupRecycleApiTest(unittest.TestCase):
             return exc.code, json.loads(exc.read().decode("utf-8"))
 
     def test_token_protection(self):
-        status, body = self.post({"save_id": "west.usg", "ids": ["1." + "a" * 64]}, token=False)
+        """⚠️ **报错文案跟着界面语言**（界面语言跟随**游戏设置**
+        `%LOCALAPPDATA%\\.uoc2\\settings.yml` 的 `language`）⇒
+        玩家把游戏切成英文时，这句就变英文 ⇒ **不能硬编码中文**。
+        这里把界面语言钉成中文再断言。"""
+        with patch.object(server, "ui_language", return_value="chi"):
+            status, body = self.post({"save_id": "west.usg",
+                                      "ids": ["1." + "a" * 64]}, token=False)
         self.assertEqual(403, status)
         self.assertEqual("token 无效", body["error"])
 
