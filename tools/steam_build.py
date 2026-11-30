@@ -79,6 +79,44 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _vdf_escape(s: str) -> str:
+    """VDF（KeyValues）字符串转义：反斜杠与引号。
+
+    ⚠️ **换行保持字面**（兄弟 mod 已验证的写法：`workshop_item.vdf` 里
+    description 就是跨行的字面换行，Steam 能正常读）。
+    """
+    return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def write_vdf(tag: str, ver: str, content_dir: Path, preview: Path,
+              title: str, description: str, changenote: str,
+              publishedfileid: str = "") -> Path:
+    """生成 Steamworks 的 item 提交文件 `workshop_item.vdf`。
+
+    ⚠️ 格式**照兄弟 mod 已验证的那份**（同一个游戏、同一个创意工坊）：
+    `appid / publishedfileid / contentfolder / previewfile / visibility /
+    title / description / changenote`。
+    """
+    out = OUT_ROOT / ("workshop_item_%s.vdf" % tag)
+    body = [
+        '"workshopitem"',
+        "{",
+        '    "appid" "809230"',
+        '    "publishedfileid" "%s"' % publishedfileid,
+        '    "contentfolder" "%s"' % _vdf_escape(str(content_dir)),
+        '    "previewfile" "%s"' % _vdf_escape(str(preview)),
+        '    "visibility" "0"',
+        '    "title" "%s"' % _vdf_escape(title),
+        '    "description" "%s"' % _vdf_escape(description),
+        '    "changenote" "%s"' % _vdf_escape(changenote),
+        "}",
+        "",
+    ]
+    with io.open(out, "w", encoding="utf-8", newline="") as f:
+        f.write("\n".join(body))
+    return out
+
+
 def build(dry: bool = False) -> int:
     ver = version()
     tag = "v" + ver
@@ -171,12 +209,44 @@ def build(dry: bool = False) -> int:
     log("[OK ] 内容树就绪：%s" % out)
     log("       文件数 %d ｜ 总大小 %.1f MB" % (len(files), total / 1048576.0))
     log("       清单：steam-manifest.json")
+
+    # ---- 6. 生成 Steam 提交文件（workshop_item.vdf）----
+    item_dir = REPO / "steam" / "item"
+    title = (item_dir / "title.txt").read_text(encoding="utf-8").strip().splitlines()[0]
+    description = (item_dir / "description.md").read_text(encoding="utf-8").strip()
+    # changenote = changelog.md 里最新的一段（第一个 "## " 标题到下一个 "## "）
+    cl = (item_dir / "changelog.md").read_text(encoding="utf-8")
+    parts = cl.split("\n## ")
+    changenote = ""
+    if len(parts) >= 2:
+        sec = parts[1].strip()
+        lines = sec.splitlines()
+        head = lines[0].strip()
+        rest = "\n".join(lines[1:]).strip()
+        changenote = ("%s\n%s" % (head, rest)).strip()
+    preview = REPO / "steam" / "art" / "cover.png"
+    if not preview.is_file():
+        preview = REPO / "steam" / "art" / "thumbnail.png"
+    # publishedfileid：首次上传后回填到 item_id.txt（没有就留空）
+    idfile = item_dir / "item_id.txt"
+    pfid = ""
+    if idfile.is_file():
+        for line in idfile.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                pfid = line
+                break
+    vdf = write_vdf(tag, ver, out, preview, title, description, changenote, pfid)
+    log("[OK ] Steam 提交文件：%s" % vdf.name)
+    log("       previewfile = %s" % preview.name)
+    log("       ⚠️ 首次上传后把 item 的 publishedfileid 回填到 steam/item/item_id.txt")
+
     log("")
     log("下一步（在 Steamworks 后台，见 steam/README.md）：")
     log("  1) 把 %s 里的**全部内容**作为该 item 的上传目录" % out)
-    log("  2) 标题/描述取自 steam/item/（中英两版，粘对应语言那份）")
-    log("  3) 封面取 steam/art/cover.png，预览图取 steam/art/previews/")
-    log("  4) 上传后回填 steam/item/changelog.md 与 docs/发布清单.md")
+    log("  2) 标题/描述/更新说明已在 %s 里生成好，直接复制" % vdf.name)
+    log("  3) 封面 %s，缩略封面 steam/art/thumbnail.png，预览图 steam/art/previews/" % preview.name)
+    log("  4) 上传后回填 steam/item/item_id.txt 与 docs/发布清单.md")
     return 0
 
 

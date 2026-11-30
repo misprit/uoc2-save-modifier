@@ -9,12 +9,13 @@
 steam/
 ├── README.md                 ← 本文件（唯一手册）
 ├── item/                     ← 源资产：文案（**进 git**）
-│   ├── title.txt               item 标题（中 / 英两行）
-│   ├── description-zh.md       item 描述（中文）
-│   ├── description-en.md       item 描述（英文）
-│   └── changelog.md            每次更新的变更说明（追加式）
-├── art/                      ← 源资产：图（**进 git**）
-│   ├── cover.png               封面 1920×1080
+│   ├── title.txt               item 标题（中英一行）
+│   ├── description.md          item 描述（**中英混排单文件** —— Steam 只有一个描述字段）
+│   ├── changelog.md            每次更新的变更说明（追加式）
+│   └── item_id.txt             上传后回填 item 的 publishedfileid
+├── art/                      ← 源资产：图（**进 git**，**每张 < 1 MB**）
+│   ├── cover.png               主预览图 1920×1080（大中文标题 + 小英文标题 + 界面截图）
+│   ├── thumbnail.png           item 缩略封面 512×512（风格参照兄弟 mod）
 │   └── previews/*.png          7 张真界面截图
 └── build/                    ← 构建产物：上传用的内容树（**gitignore**）
     └── v1.5.1/                 = dist 那个 zip 解开的样子 + steam-manifest.json
@@ -32,9 +33,14 @@ steam/
 ## 二、两条命令（都在仓库根跑）
 
 ```bat
-python tools\steam_build.py     :: 从 dist 的 zip 生成 steam/build/v<版本>/（含自检）
-python tools\steam_shots.py     :: 重拍预览图 + 重拼封面（需要系统 Python + Pillow）
+python tools\steam_build.py     :: 生成 steam/build/v<版本>/（内容树 + 自检）+ workshop_item_<版本>.vdf
+python tools\steam_shots.py     :: 重拍预览图 + 重拼封面/缩略封面（需要系统 Python + Pillow）
 ```
+
+**产出的 `workshop_item_<版本>.vdf` 就是「Steam 提交文件」** —— 格式照兄弟 mod 已验证的那份
+（同一个游戏、同一个创意工坊）：`appid / publishedfileid / contentfolder / previewfile /
+visibility / title / description / changenote`。标题、描述、更新说明都从 `steam/item/` 自动填好，
+**不用手抄**。
 
 `steam_build.py` 会自检：版本号一致、必需文件齐全（启动器 exe / python / 界面 / 词表…）、
 并生成 `steam-manifest.json`（文件数 / 总字节 / 每个文件的 sha256）。
@@ -57,9 +63,11 @@ python tools\steam_shots.py        :: ⇒ steam/art/cover.png + previews/*.png
 
 ### 第 2 步：在 Steamworks 后台建 item
 
-* 标题 → `steam/item/title.txt`（按 item 的语言取那一行）；
-* 描述 → `steam/item/description-zh.md` 或 `description-en.md`；
-* 封面 → `steam/art/cover.png`；预览图 → `steam/art/previews/` 里的 7 张；
+* 标题 → `steam/item/title.txt`（中英一行）；
+* 描述 → `steam/item/description.md`（**中英混排**；照兄弟 mod 的先例，一个 item 一个描述字段）；
+* 更新说明 → `steam/item/changelog.md` 的最新一段（`steam_build.py` 已填进 VDF）；
+* 封面 → `steam/art/cover.png`；缩略封面 → `steam/art/thumbnail.png`；
+  预览图 → `steam/art/previews/` 里的 7 张（**每张都 < 1 MB**）；
 * 内容目录 → `steam/build/v1.5.1/`（**这个目录里的全部内容**）。
 
 ### 第 3 步：上传后自检
@@ -80,7 +88,7 @@ python tools\steam_shots.py        :: ⇒ steam/art/cover.png + previews/*.png
 ```bat
 .\python\python.exe tools\build_dist.py     :: ① 先照常打包（现有流程）
 .\python\python.exe tools\release_check.py --clean
-python tools\steam_build.py                 :: ② 生成新的 steam/build/v<新版本>/
+python tools\steam_build.py                 :: ② 生成新的 steam/build/v<新版本>/ + workshop_item_<版本>.vdf
 python tools\steam_shots.py                 :: ③ 界面变了才重拍（文案改了也要重拍封面）
 ```
 
@@ -104,8 +112,12 @@ python tools\steam_shots.py                 :: ③ 界面变了才重拍（文�
 | 方案 | 做法 | 代价 |
 |---|---|---|
 | **A（最省事）** | 维持现状：GitHub Release + 手动分发压缩包 | 没有 Steam 的一键订阅更新 |
-| **B** | 创意工坊里发一个**普通条目**，内容里放 exe + 说明，玩家订阅后自己去文件夹运行 | 社区会当成 mod；Steam 更新能按 diff 同步；**需要描述里写清"这是独立工具，不是游戏内容"** |
+| **B** | 创意工坊里发一个**普通条目**，内容里放 exe + 说明，玩家订阅后自己去文件夹运行 | 社区会当成 mod；Steam 更新能按 diff 同步；**描述里写清"这是独立工具，不是游戏内容"** |
 | **C** | 联系游戏开发商，请他们开创意工坊的「工具」分类 | 不可控；但一旦开了就是最正规的形态 |
+
+⇒ **2026-11-30 用户拍板走 B**（与兄弟 mod 同样的做法：在 mod 自己的介绍页里写清用法即可）。
+描述已按 B 路线改写：开头就是「需手动运行 / MANUAL LAUNCH REQUIRED」+
+「订阅只下载文件，不会替你安装」+ 下载位置 + 三步用法。
 
 ⚠️ **别把"能上传"和"上传后会被当成游戏 mod"混为一谈**：
 UoC2 的游戏本体**不读**创意工坊包（`paths.pyc::init_packages(mod_packages=())` 实证）
@@ -114,8 +126,9 @@ UoC2 的游戏本体**不读**创意工坊包（`paths.pyc::init_packages(mod_pa
 ## 六、自检清单（上传前逐条过）
 
 - [ ] `python tools\steam_build.py` 成功，且 `steam/build/v<版本>/` 里的 exe 能双击启动；
-- [ ] `steam/art/cover.png` 与 `previews/*.png` 是**当前界面**的（界面改过就重拍）；
-- [ ] 描述用的是**与 item 语言一致**的那一份（`description-zh.md` / `description-en.md`）；
+- [ ] `steam/art/cover.png`、`thumbnail.png` 与 `previews/*.png` 是**当前界面**的（界面改过就重拍）；
+- [ ] **每张图都 < 1 MB**（Steam 会拒超限的图；脚本已自动压过，替换图后自己再确认一遍）；
+- [ ] 描述用的是 `steam/item/description.md`（中英混排那一版）；
 - [ ] 描述里的下载链接指向 **GitHub Releases**（备用渠道，Steam 万一有问题还能拿到）；
 - [ ] `steam/item/changelog.md` 追加了本次变更；
 - [ ] 上传后订阅实测过（能启动、能改、存档没被动）；
