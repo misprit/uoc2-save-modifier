@@ -1,1 +1,1 @@
-统一指挥 2 存档修改器 | Unity of Command 2 Save Editor (Standalone Tool)
+统一指挥 2 存档修改器 | UoC2 Save Editor (Standalone Tool)
