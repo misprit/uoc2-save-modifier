@@ -1,0 +1,122 @@
+# Steam 创意工坊 —— 首次上传材料 + 后续更新流水线
+
+> **本目录只管「材料与流水线」**；真正的上传动作在 Steamworks 后台做（见下面流程）。
+> 原则同仓库其它地方：**素材与文案进 git（源资产）��可再生的东西不进 git（构建产物）。**
+
+## 一、目录职责
+
+```
+steam/
+├── README.md                 ← 本文件（唯一手册）
+├── item/                     ← 源资产：文案（**进 git**）
+│   ├── title.txt               item 标题（中 / 英两行）
+│   ├── description-zh.md       item 描述（中文）
+│   ├── description-en.md       item 描述（英文）
+│   └── changelog.md            每次更新的变更说明（追加式）
+├── art/                      ← 源资产：图（**进 git**）
+│   ├── cover.png               封面 1920×1080
+│   └── previews/*.png          7 张真界面截图
+└── build/                    ← 构建产物：上传用的内容树（**gitignore**）
+    └── v1.5.1/                 = dist 那个 zip 解开的样子 + steam-manifest.json
+```
+
+### 为什么这些**不**放在 `dist/` 里
+
+| 东西 | 性质 | 放哪 | 理由 |
+|---|---|---|---|
+| 成品 zip | 构建产物 | `dist/`（已 gitignore，规矩是只留当前版本那一份） | 现有约定 |
+| **Steam 提交文件** | 构建产物 | `steam/build/`（gitignore） | 由 dist 的 zip **生成**，不必再存一份 ⇒ 同一份内容两个地方 = 迟早不一致 |
+| **Steam 表述**（标题 / 描述 / 变更说明） | 源资产 | `steam/item/`（进 git） | 要评审、要回滚、要能查"当初为什么这么写" |
+| **封面与预览图** | 源资产 | `steam/art/`（进 git） | 同上；而且是**跟版本走**的素材，要能 diff |
+
+## 二、两条命令（都在仓库根跑）
+
+```bat
+python tools\steam_build.py     :: 从 dist 的 zip 生成 steam/build/v<版本>/（含自检）
+python tools\steam_shots.py     :: 重拍预览图 + 重拼封面（需要系统 Python + Pillow）
+```
+
+`steam_build.py` 会自检：版本号一致、必需文件齐全（启动器 exe / python / 界面 / 词表…）、
+并生成 `steam-manifest.json`（文件数 / 总字节 / 每个文件的 sha256）。
+**坏包进不了 `steam/build/`**（先解到临时目录、自检过了才落位）。
+
+## 三、首次上传（一次性）
+
+### 第 0 步：Steam 侧的前置条件（**得先确认，见第五节**）
+
+1. 这个游戏的创意工坊**要有能放「工具/软件」的分类**；
+2. 上传者要有 **Steamworks 账号**；
+3. 准备好对应语言的描述与图。
+
+### 第 1 步：备好材料（本仓库内完成）
+
+```bat
+python tools\steam_build.py        :: ⇒ steam/build/v1.5.1/
+python tools\steam_shots.py        :: ⇒ steam/art/cover.png + previews/*.png
+```
+
+### 第 2 步：在 Steamworks 后台建 item
+
+* 标题 → `steam/item/title.txt`（按 item 的语言取那一行）；
+* 描述 → `steam/item/description-zh.md` 或 `description-en.md`；
+* 封面 → `steam/art/cover.png`；预览图 → `steam/art/previews/` 里的 7 张；
+* 内容目录 → `steam/build/v1.5.1/`（**这个目录里的全部内容**）。
+
+### 第 3 步：上传后自检
+
+* 订阅一次（用自己的号），确认：
+  * Steam 把内容放到了 `steamapps\workshop\content\809230\<itemid>\`；
+  * 在那个目录里双击 `统一指挥2存档修改器.exe` 能起来（**先退出游戏**）；
+  * 存档目录 `%LOCALAPPDATA%\.uoc2\save` **没被动**（存档不在创意工坊文件夹里）；
+* 界面截图与实际界面对得上。
+
+### 第 4 步：回填
+
+* `steam/item/changelog.md` 追加本次变更；
+* `docs/发布清单.md` 记一条（item id、地址、订阅人数）。
+
+## 四、后续更新（每次发版）
+
+```bat
+.\python\python.exe tools\build_dist.py     :: ① 先照常打包（现有流程）
+.\python\python.exe tools\release_check.py --clean
+python tools\steam_build.py                 :: ② 生成新的 steam/build/v<新版本>/
+python tools\steam_shots.py                 :: ③ 界面变了才重拍（文案改了也要重拍封面）
+```
+
+然后在 Steamworks 后台：**更新 item → 重新上传内容树 → 填更新说明**
+（更新说明取 `steam/item/changelog.md` 的最新一段），
+最后回填 `docs/发布清单.md` 并提交。
+
+> Steam 按**文件 diff** 同步 ⇒ 只改几个文件时，订阅端下载量很小。
+
+## 五、⚠️ 前置条件与当前的障碍（**2026-11-30 实测**）
+
+| # | 事项 | 状态 | 依据 |
+|---|---|---|---|
+| 1 | UoC2 创意工坊有「工具 / 软件」分类吗 | ❌ **没有** | 实测该游戏创意工坊现有 **136 个条目，`file_type` 全为 0**（普通社区条目），标签只有 `scenario` / `map` / `mod` ⇒ 没有 Programs/Tools 分类 |
+| 2 | 上传者要什么资质 | ❓ | Steam 的工具类走 **Steamworks 账号 + Steam Direct 费用（官方文档：$100/应用）**；普通创意工坊条目则是**买了游戏就能发** |
+| 3 | 分类 / 标签怎么选 | ❓ 取决于第 1 条 | 若只能用普通条目，本项目在社区眼里就"是个 mod"，与它实际是独立软件不符 |
+
+⇒ **第 1 条不是我们能自己决定的**（那是游戏开发商在 Steamworks 里开的开关）。
+在它开放之前，有三条路：
+
+| 方案 | 做法 | 代价 |
+|---|---|---|
+| **A（最省事）** | 维持现状：GitHub Release + 手动分发压缩包 | 没有 Steam 的一键订阅更新 |
+| **B** | 创意工坊里发一个**普通条目**，内容里放 exe + 说明，玩家订阅后自己去文件夹运行 | 社区会当成 mod；Steam 更新能按 diff 同步；**需要描述里写清"这是独立工具，不是游戏内容"** |
+| **C** | 联系游戏开发商，请他们开创意工坊的「工具」分类 | 不可控；但一旦开了就是最正规的形态 |
+
+⚠️ **别把"能上传"和"上传后会被当成游戏 mod"混为一谈**：
+UoC2 的游戏本体**不读**创意工坊包（`paths.pyc::init_packages(mod_packages=())` 实证）
+⇒ 我们把 exe 放那儿**不影响游戏本体**；但反过来，玩家也**不会**在游戏里"看到"这个订阅。
+
+## 六、自检清单（上传前逐条过）
+
+- [ ] `python tools\steam_build.py` 成功，且 `steam/build/v<版本>/` 里的 exe 能双击启动；
+- [ ] `steam/art/cover.png` 与 `previews/*.png` 是**当前界面**的（界面改过就重拍）；
+- [ ] 描述用的是**与 item 语言一致**的那一份（`description-zh.md` / `description-en.md`）；
+- [ ] 描述里的下载链接指向 **GitHub Releases**（备用渠道，Steam 万一有问题还能拿到）；
+- [ ] `steam/item/changelog.md` 追加了本次变更；
+- [ ] 上传后订阅实测过（能启动、能改、存档没被动）；
+- [ ] `docs/发布清单.md` 回填了 item id 与地址。

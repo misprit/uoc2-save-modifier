@@ -14,6 +14,11 @@
 dist/
 build/
 
+# ---- Steam 创意工坊的**提交内容树**（由 tools/steam_build.py 从 dist 的 zip 生成）----
+#   ⚠️ 素材与文案在 steam/item/ 与 steam/art/（那些是源资产，**要入库**）；
+#      这里只有"上传给 Steam 的那棵树"，可从 dist 再生 ⇒ 不入库。
+steam/build/
+
 # ---- 终检脚本的输出（生成物）----
 docs/证据脚本/v6_check.txt
 
