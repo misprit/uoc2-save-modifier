@@ -33,9 +33,14 @@ steam/
 ## 二、两条命令（都在仓库根跑）
 
 ```bat
-python tools\steam_build.py     :: 生成 steam/build/v<版本>/（内容树 + 自检）+ workshop_item_<版本>.vdf
+python tools\steam_build.py --visibility public --preview thumbnail
+                                :: 生成 steam/build/v<版本>/（内容树 + 自检）+ workshop_item_<版本>.vdf
 python tools\steam_shots.py     :: 重拍预览图 + 重拼封面/缩略封面（需要系统 Python + Pillow）
 ```
+
+> ⚠️ **`--visibility` 每次都要显式写**：上传是**整份配置覆盖** ——
+> 对已公开的物品写 `private`（=2）会**把它改回私有**。
+> 已公开的物品 ⇒ 永远写 `--visibility public`。
 
 **产出的 `workshop_item_<版本>.vdf` 就是「Steam 提交文件」** —— 格式照兄弟 mod 已验证的那份
 （同一个游戏、同一个创意工坊）：`appid / publishedfileid / contentfolder / previewfile /
@@ -66,9 +71,28 @@ python tools\steam_shots.py        :: ⇒ steam/art/cover.png + previews/*.png
 * 标题 → `steam/item/title.txt`（中英一行）；
 * 描述 → `steam/item/description.md`（**中英混排**；照兄弟 mod 的先例，一个 item 一个描述字段）；
 * 更新说明 → `steam/item/changelog.md` 的最新一段（`steam_build.py` 已填进 VDF）；
-* 封面 → `steam/art/cover.png`；缩略封面 → `steam/art/thumbnail.png`；
-  预览图 → `steam/art/previews/` 里的 7 张（**每张都 < 1 MB**）；
-* 内容目录 → `steam/build/v1.5.1/`（**这个目录里的全部内容**）。
+* 内容目录 → `steam/build/v1.5.1/`（**里面只有那一个修改器压缩包**）；
+* **主预览图（item 封面）= `steam/art/thumbnail.png`（512×512 方形）** ——
+  VDF 的 `previewfile` 字段，**SteamCMD 自动传，不用手动**；
+  想换成 1920×1080 那张：`tools/steam_build.py --preview cover`。
+
+### ⚠️ 哪些要手动传（SteamCMD 管不了）
+
+**额外预览图（Additional Preview Images）** —— VDF 里**没有**这个字段，
+只能到 **Steamworks 网页后台**（Item Details → Additional Preview Images）手动上传：
+
+| 图 | 文件 | 大小 |
+|---|---|---|
+| 宣传图（带中英标题） | `steam/art/cover.png` | 137 KB |
+| 概览页 | `steam/art/previews/01-overview.png` | 93 KB |
+| 单位页 | `steam/art/previews/02-units.png` | 247 KB |
+| 总部页 | `steam/art/previews/03-hqs.png` | 158 KB |
+| 卡牌页 | `steam/art/previews/04-cards.png` | 115 KB |
+| 商店页 | `steam/art/previews/05-store.png` | 64 KB |
+| 战区资产页 | `steam/art/previews/06-theater.png` | 182 KB |
+| 战役页 | `steam/art/previews/07-campaign.png` | 118 KB |
+
+⚠️ **每张都 < 1 MB**（Steam 的硬限制，超限 ⇒ 内容已入库但整次上传报错）。
 
 ### 第 3 步：上传后自检
 

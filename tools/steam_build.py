@@ -141,7 +141,8 @@ def write_vdf(tag: str, ver: str, content_dir: Path, preview: Path,
     return out
 
 
-def build(dry: bool = False, visibility: str = "private") -> int:
+def build(dry: bool = False, visibility: str = "private",
+          preview_kind: str = "thumbnail") -> int:
     ver = version()
     tag = "v" + ver
     zpath = DIST / ("uoc2-save-modifier-%s.zip" % tag)
@@ -244,9 +245,25 @@ def build(dry: bool = False, visibility: str = "private") -> int:
         head = lines[0].strip()
         rest = "\n".join(lines[1:]).strip()
         changenote = ("%s\n%s" % (head, rest)).strip()
-    preview = REPO / "steam" / "art" / "cover.png"
-    if not preview.is_file():
+    # previewfile = item 的**主预览图**（item 封面 / 列表小图）——
+    # ⚠️ VDF **只有这一个图字段**；额外的预览图（Additional Preview Images）
+    # 只能到 Steamworks 网页后台手动上传，SteamCMD 管不了。
+    # 方形缩略封面是"封面"，1920×1080 那张留给网页后台当额外预览图。
+    if preview_kind == "thumbnail":
         preview = REPO / "steam" / "art" / "thumbnail.png"
+    elif preview_kind == "cover":
+        preview = REPO / "steam" / "art" / "cover.png"
+    else:
+        log("[NG ] 未知 preview 种类 %r（可选 thumbnail / cover）" % preview_kind)
+        return 1
+    if not preview.is_file():
+        log("[NG ] 预览图不存在：%s" % preview)
+        return 1
+    psize = preview.stat().st_size
+    if psize >= 1024 * 1024:
+        log("[NG ] 预览图 %s 有 %d 字节（≥ 1 MB）—— Steam 会拒（内容已传但整次报错）"
+            % (preview.name, psize))
+        return 1
     # publishedfileid：首次上传 = "0"（SteamCMD 会自动回写成新 ID）；
     # 之后 = item_id.txt 里回填的真实 ID（**绝不能是 0** —— 会造出重复物品）。
     idfile = item_dir / "item_id.txt"
@@ -269,10 +286,13 @@ def build(dry: bool = False, visibility: str = "private") -> int:
 
     log("")
     log("下一步（在 Steamworks 后台，见 steam/README.md）：")
-    log("  1) 把 %s 里的**全部内容**作为该 item 的上传目录" % out)
+    log("  1) 上传内容 = %s（里面只有那一个 zip）" % out)
     log("  2) 标题/描述/更新说明已在 %s 里生成好，直接复制" % vdf.name)
-    log("  3) 封面 %s，缩略封面 steam/art/thumbnail.png，预览图 steam/art/previews/" % preview.name)
-    log("  4) 上传后回填 steam/item/item_id.txt 与 docs/发布清单.md")
+    log("  3) 主预览图（item 封面）= %s ← VDF 的 previewfile 已指定，SteamCMD 自动传"
+        % preview.name)
+    log("  4) **额外预览图**（1920×1080 宣传图 + 7 张界面截图）**只能手动**到")
+    log("     Steamworks 网页后台上传（VDF 里没有这个字段）")
+    log("  5) 上传后回填 steam/item/item_id.txt 与 docs/发布清单.md")
     return 0
 
 
@@ -281,8 +301,10 @@ def main() -> int:
     ap.add_argument("--dry", action="store_true", help="只看要做什么，不动手")
     ap.add_argument("--visibility", default="private", choices=sorted(VISIBILITY),
                     help="物品可见性（SteamCMD 枚举：public=0 / private=2 / unlisted=3）")
+    ap.add_argument("--preview", default="thumbnail", choices=("thumbnail", "cover"),
+                    help="item 的主预览图（封面）：thumbnail=方形缩略封面 / cover=1920×1080 宣传图")
     args = ap.parse_args()
-    return build(args.dry, args.visibility)
+    return build(args.dry, args.visibility, args.preview)
 
 
 if __name__ == "__main__":
