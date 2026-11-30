@@ -51,6 +51,53 @@ visibility / title / description / changenote`。标题、描述、更新说明�
 并生成 `steam-manifest.json`（文件数 / 总字节 / 每个文件的 sha256）。
 **坏包进不了 `steam/build/`**（先解到临时目录、自检过了才落位）。
 
+## 二之二、在 Steam 客户端里手动改这个 item（编辑入口在哪）
+
+> **编辑入口在 Steam 客户端里，不在社区网页上。**
+> `steamcommunity.com/sharedfiles/filedetails/?id=3848469654` 这个页面
+> **匿名看不到任何编辑按钮** —— 那是**游戏开发商**（app 809230 的所有者）
+> 在 `partner.steamgames.com` 后台才有的东西；我们发的是**普通条目（Community）**，
+> 作者编辑入口在客户端。
+
+### 路径
+
+1. 打开 **Steam 客户端** → 顶部选 **「创意工坊」**；
+2. 在创意工坊页面上切到 **「我的创意工坊内容」**（My Workshop Content）／「已上传」；
+3. 找到 **「统一指挥 2 存档修改器 | Unity of Command 2 Save Editor (Standalone Tool)」**；
+4. **右键它 → 「编辑…」** ⇒ 弹出编辑窗口（标题 / 描述 / 预览图 / 附加预览图 / 可见性…）。
+
+### 能改什么、不能改什么
+
+| 想做的事 | 在哪做 | 说明 |
+|---|---|---|
+| **附加预览图**（那 7 张界面截图 + 宣传图） | ✅ **客户端编辑窗口** | SteamCMD **传不了**（VDF 里没有这个字段）⇒ 必须手动 |
+| 标题 / 描述 / 更新说明 | ✅ 客户端**或** SteamCMD | 两边都能改，**但会互相覆盖**（见下） |
+| 主预览图（item 封面） | ✅ 客户端**或** SteamCMD | SteamCMD 侧：`tools/steam_build.py --preview thumbnail\|cover` |
+| 内容（那个压缩包） | ✅ SteamCMD | 客户端不能替换载荷 |
+| 可见性（公开 / 私有 / 未列出） | ✅ 客户端**或** SteamCMD | ⚠️ 同上，会互相覆盖 |
+
+### ⚠️ 客户端与 SteamCMD **不要混用改同一项**
+
+上传是**整份配置覆盖**：SteamCMD 每次传上去都会把 VDF 里的
+`title / description / changenote / visibility / previewfile` **一并写过去**。
+⇒ 你在客户端里改了标题或可见性，**下一次我用 SteamCMD 传内容时会被覆盖回去**。
+
+**建议二选一**：
+* **只用 SteamCMD（我们这边）** —— 标题/描述/封面/可见性都我改，你只负责附加预览图；
+* **只用客户端** —— 那我不再对这条 item 做 SteamCMD 上传（内容更新也请在客户端做，
+  但客户端不能替换载荷，载荷更新只能走 SteamCMD ⇒ 实际还是要混用，
+  那就按"载荷一律走 SteamCMD，其余走客户端"分工，并告诉我客户端改了什么）。
+
+### 手工上传（第一次建物品）怎么做
+
+现在这条 item 已经建好了，**不需要再手工建**。
+若将来要**新建**另一条 item：Steam 客户端 → 创意工坊 → 「创意工坊上传…」/
+上传新内容 → 选 `Community（普通）` 类型 → 填标题/描述 → 选预览图 →
+可见性选**私有** → 上传；成功后物品 ID 会出现在 item 页面 URL 里
+（`?id=<数字>`）⇒ 把它填进 `steam/item/item_id.txt`。
+⚠️ 建物品这一步也可用 SteamCMD（`publishedfileid=0`），但**绝对不要**用 0 去更新
+已存在的物品（会造出重复物品，且 SteamCMD 删不掉）。
+
 ## 三、首次上传（一次性）
 
 ### 第 0 步：Steam 侧的前置条件（**得先确认，见第五节**）
