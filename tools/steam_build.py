@@ -49,19 +49,32 @@ OUT_ROOT = REPO / "steam" / "build"
 #: 包根目录名（build_dist.py 打的顶层目录）
 PKG_PREFIX = "uoc2-save-modifier"
 
-#: 内容树里**必须**有的东西（少一个就是在发坏包）
+#: **上传内容 = 那一个修改器压缩包**（作者 2026-11-30 拍板：
+#: 「我们只在创意工坊发布修改器压缩包」⇒ 与 GitHub 分发的是**同一份** zip）。
+#:
+#: ⚠️ 因此**不要**在 Steam 上另做一套"精简内容" —— 那会让两个渠道发的东西不一致，
+#: 玩家下载到的 zip 与 GitHub 那边对不上号。
+#: ⇒ contentfolder 里**只有那一个 zip**；清单（manifest）写在 contentfolder **外面**，
+#: 否则它也会被上传给玩家。
+CONTENT_ZIP_NAME = "统一指挥2存档修改器-v%s.zip"
+
+#: 压缩包里**必须**有的东西（少一个就是在发坏包）
 REQUIRED = (
-    "统一指挥2存档修改器.exe",   # 玩家唯一要点的入口
-    "run.bat",
-    "run_web.bat",
-    "python/python.exe",
-    "src/save_modifier_web/server.py",
-    "src/save_modifier_web/web/index.html",
-    "src/save_modifier_web/web/i18n.json",
-    "src/save_modifier_web/version.py",
-    "src/save_modifier_core/__init__.py",
-    "src/save_modifier_core/data/campaign_index.json",
+    "uoc2-save-modifier/统一指挥2存档修改器.exe",   # 玩家唯一要点的入口
+    "uoc2-save-modifier/run.bat",
+    "uoc2-save-modifier/run_web.bat",
+    "uoc2-save-modifier/python/python.exe",
+    "uoc2-save-modifier/src/save_modifier_web/server.py",
+    "uoc2-save-modifier/src/save_modifier_web/web/index.html",
+    "uoc2-save-modifier/src/save_modifier_web/web/i18n.json",
+    "uoc2-save-modifier/src/save_modifier_web/version.py",
+    "uoc2-save-modifier/src/save_modifier_core/__init__.py",
+    "uoc2-save-modifier/src/save_modifier_core/data/campaign_index.json",
 )
+
+#: SteamCMD 的 visibility 枚举（**与游戏内那套不是一回事** —— 实测，勿混用）：
+#: `0` = 公开列出，`2` = 私有，`3` = 未列出。
+VISIBILITY = {"public": "0", "private": "2", "unlisted": "3"}
 
 
 def version() -> str:
@@ -80,22 +93,33 @@ def _sha256(data: bytes) -> str:
 
 
 def _vdf_escape(s: str) -> str:
-    """VDF（KeyValues）字符串转义：反斜杠与引号。
+    """VDF 字符串处理：**一个字符都不转义**。
 
-    ⚠️ **换行保持字面**（兄弟 mod 已验证的写法：`workshop_item.vdf` 里
-    description 就是跨行的字面换行，Steam 能正常读）。
+    ⚠️ **实测（2026-11-30）SteamCMD 的 KeyValues 解析器不处理转义**：
+
+    * `\"` ⇒ 它把引号当成字符串结束 ⇒ 后半段被当成**键名** ⇒
+      触发断言 `key name too long` 并**截断描述**（实测 1198 / 3780 字符）；
+    * `\\\\` ⇒ 不被解开 ⇒ 路径里的反斜杠变成两个
+      （线上显示 `%LOCALAPPDATA%\\\\.uoc2\\\\save`）。
+
+    ⇒ 描述里一律用**中文弯引号**、路径用**单个反斜杠**，原样写入。
     """
-    return s.replace("\\", "\\\\").replace('"', '\\"')
+    assert '"' not in s, ("VDF 值里不能有 ASCII 直双引号（会截断描述）"
+                          "—— 改成中文弯引号 “ ”")
+    return s
 
 
 def write_vdf(tag: str, ver: str, content_dir: Path, preview: Path,
               title: str, description: str, changenote: str,
-              publishedfileid: str = "") -> Path:
+              publishedfileid: str = "0", visibility: str = "2") -> Path:
     """生成 Steamworks 的 item 提交文件 `workshop_item.vdf`。
 
     ⚠️ 格式**照兄弟 mod 已验证的那份**（同一个游戏、同一个创意工坊）：
     `appid / publishedfileid / contentfolder / previewfile / visibility /
     title / description / changenote`。
+    ⚠️ **visibility 用 SteamCMD 那套枚举**（与游戏内那套不是一回事）：
+    `0`=公开列出、`2`=私有、`3`=未列出；**上传是"整份配置覆盖"** ——
+    VDF 里写什么，上传后就是什么。
     """
     out = OUT_ROOT / ("workshop_item_%s.vdf" % tag)
     body = [
@@ -105,7 +129,7 @@ def write_vdf(tag: str, ver: str, content_dir: Path, preview: Path,
         '    "publishedfileid" "%s"' % publishedfileid,
         '    "contentfolder" "%s"' % _vdf_escape(str(content_dir)),
         '    "previewfile" "%s"' % _vdf_escape(str(preview)),
-        '    "visibility" "0"',
+        '    "visibility" "%s"' % visibility,
         '    "title" "%s"' % _vdf_escape(title),
         '    "description" "%s"' % _vdf_escape(description),
         '    "changenote" "%s"' % _vdf_escape(changenote),
@@ -117,11 +141,16 @@ def write_vdf(tag: str, ver: str, content_dir: Path, preview: Path,
     return out
 
 
-def build(dry: bool = False) -> int:
+def build(dry: bool = False, visibility: str = "private") -> int:
     ver = version()
     tag = "v" + ver
     zpath = DIST / ("uoc2-save-modifier-%s.zip" % tag)
     out = OUT_ROOT / tag
+    vis = VISIBILITY.get(visibility)
+    if vis is None:
+        log("[NG ] 未知可见性 %r（可选：%s）"
+            % (visibility, " / ".join(VISIBILITY)))
+        return 1
 
     log("=" * 66)
     log("Steam 提交内容树生成（%s）" % tag)
@@ -138,48 +167,36 @@ def build(dry: bool = False) -> int:
         log("[-- ] dry run：不做任何写入")
         return 0
 
-    # ---- 1. 解到临时目录（先解后搬，别半途失败留下半个内容树）----
-    tmp = OUT_ROOT / (tag + ".tmp")
-    if tmp.exists():
-        shutil.rmtree(tmp)
-    tmp.mkdir(parents=True, exist_ok=True)
+    # ---- 1. 压缩包内容自检（**在复制之前** ⇒ 坏包不会进 build/）----
     with zipfile.ZipFile(zpath) as z:
-        z.extractall(str(tmp))
-    src_root = tmp / PKG_PREFIX
-    if not src_root.is_dir():
-        # 包根目录名变了 —— 不猜，直接报出来让人改脚本
-        log("[NG ] 包内没找到顶层目录 %s/；实际顶层是：%s"
-            % (PKG_PREFIX, [p.name for p in tmp.iterdir()][:5]))
-        shutil.rmtree(tmp, ignore_errors=True)
-        return 1
+        names = set(z.namelist())
+        missing = [r for r in REQUIRED if r not in names]
+        if missing:
+            log("[NG ] 压缩包里缺 %d 个必需文件：" % len(missing))
+            for r in missing:
+                log("        - %s" % r)
+            return 1
+        # 包里的版本号必须与仓库一致
+        m = re.search(r'^__version__\s*=\s*"([^"]+)"',
+                      z.read("uoc2-save-modifier/src/save_modifier_web/version.py")
+                      .decode("utf-8"), re.M)
+        pkg_ver = m.group(1) if m else "?"
+        if pkg_ver != ver:
+            log("[NG ] 包里的版本号（%s）与仓库（%s）不一致 —— 别发" % (pkg_ver, ver))
+            return 1
+        zip_entries = len([n for n in names if not n.endswith("/")])
 
-    # ---- 2. 必需文件自检（**在搬之前** ⇒ 坏包不会进 build/）----
-    missing = [r for r in REQUIRED if not (src_root / r).is_file()]
-    if missing:
-        log("[NG ] 内容树缺 %d 个必需文件：" % len(missing))
-        for r in missing:
-            log("        - %s" % r)
-        shutil.rmtree(tmp, ignore_errors=True)
-        return 1
-
-    # ---- 3. 版本号自检：包里的 version.py 必须是同一个版本 ----
-    vpy = (src_root / "src/save_modifier_web/version.py").read_text(
-        encoding="utf-8")
-    m = re.search(r'^__version__\s*=\s*"([^"]+)"', vpy, re.M)
-    pkg_ver = m.group(1) if m else "?"
-    if pkg_ver != ver:
-        log("[NG ] 包里的版本号（%s）与仓库（%s）不一致 —— 别发" % (pkg_ver, ver))
-        shutil.rmtree(tmp, ignore_errors=True)
-        return 1
-
-    # ---- 4. 落位 ----
+    # ---- 2. contentfolder = 只有那一个压缩包 ----
     if out.exists():
         shutil.rmtree(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(src_root), str(out))
-    shutil.rmtree(tmp, ignore_errors=True)
+    out.mkdir(parents=True, exist_ok=True)
+    content_zip = out / (CONTENT_ZIP_NAME % ver)
+    shutil.copy2(zpath, content_zip)
+    log("       上传内容：%s（%d 个文件 / %.1f MB，来自 %s）"
+        % (content_zip.name, zip_entries, content_zip.stat().st_size / 1048576.0,
+           zpath.name))
 
-    # ---- 5. 清单 ----
+    # ---- 3. 清单（写在 contentfolder **外面** —— 否则它也会被上传给玩家）----
     files = []
     total = 0
     for p in sorted(out.rglob("*")):
@@ -197,18 +214,21 @@ def build(dry: bool = False) -> int:
         "tag": tag,
         "source_zip": zpath.name,
         "source_zip_sha256": _sha256(zpath.read_bytes()),
-        "file_count": len(files),
-        "total_bytes": total,
+        "content_zip": content_zip.name,
+        "content_zip_sha256": _sha256(content_zip.read_bytes()),
+        "package_file_count": zip_entries,
+        "uploaded_file_count": len(files),
+        "uploaded_total_bytes": total,
         "files": files,
     }
-    mpath = out / "steam-manifest.json"
+    mpath = OUT_ROOT / ("manifest_%s.json" % tag)
     with io.open(mpath, "w", encoding="utf-8", newline="") as f:
         f.write(json.dumps(manifest, ensure_ascii=False, indent=1))
 
     log("")
     log("[OK ] 内容树就绪：%s" % out)
-    log("       文件数 %d ｜ 总大小 %.1f MB" % (len(files), total / 1048576.0))
-    log("       清单：steam-manifest.json")
+    log("       上传内容：%s" % content_zip.name)
+    log("       清单（**不在**上传内容里）：%s" % mpath.name)
 
     # ---- 6. 生成 Steam 提交文件（workshop_item.vdf）----
     item_dir = REPO / "steam" / "item"
@@ -227,7 +247,8 @@ def build(dry: bool = False) -> int:
     preview = REPO / "steam" / "art" / "cover.png"
     if not preview.is_file():
         preview = REPO / "steam" / "art" / "thumbnail.png"
-    # publishedfileid：首次上传后回填到 item_id.txt（没有就留空）
+    # publishedfileid：首次上传 = "0"（SteamCMD 会自动回写成新 ID）；
+    # 之后 = item_id.txt 里回填的真实 ID（**绝不能是 0** —— 会造出重复物品）。
     idfile = item_dir / "item_id.txt"
     pfid = ""
     if idfile.is_file():
@@ -236,7 +257,12 @@ def build(dry: bool = False) -> int:
             if line and not line.startswith("#"):
                 pfid = line
                 break
-    vdf = write_vdf(tag, ver, out, preview, title, description, changenote, pfid)
+    if not pfid:
+        pfid = "0"
+        log("       ⚠️ 没有 item_id.txt 里的物品 ID ⇒ publishedfileid=0"
+            "（= 新建物品；上传后 SteamCMD 会把新 ID 回写进 VDF）")
+    vdf = write_vdf(tag, ver, out, preview, title, description, changenote, pfid,
+                    visibility=vis)
     log("[OK ] Steam 提交文件：%s" % vdf.name)
     log("       previewfile = %s" % preview.name)
     log("       ⚠️ 首次上传后把 item 的 publishedfileid 回填到 steam/item/item_id.txt")
@@ -253,8 +279,10 @@ def build(dry: bool = False) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry", action="store_true", help="只看要做什么，不动手")
+    ap.add_argument("--visibility", default="private", choices=sorted(VISIBILITY),
+                    help="物品可见性（SteamCMD 枚举：public=0 / private=2 / unlisted=3）")
     args = ap.parse_args()
-    return build(args.dry)
+    return build(args.dry, args.visibility)
 
 
 if __name__ == "__main__":
