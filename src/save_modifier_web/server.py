@@ -2337,7 +2337,15 @@ def run(serve_only: bool = False, no_window: bool = False,
          #   窗口多大就是多少 CSS 像素，和视觉稿（1440×900）对得上。
          "--force-device-scale-factor=1",
          "--window-size=1500,940",
-         "--disable-features=Translate,msEdgeSidebarV2,msEdgeShoppingAssistant"],
+         "--disable-features=Translate,msEdgeSidebarV2,msEdgeShoppingAssistant",
+         # ⚠️ **这个 profile 是修改器专属的**（`data/cache/edge`）——
+         #   Edge 首次初始化它会写一堆**页面根本用不到**的东西：
+         #   账号里的扩展清单（实测装进 17 个 / 118 MB）+ AI 模型 20 MB + 组件包 16 MB；
+         #   而页面自己的缓存只有 ~6 MB（贴图走 `Cache-Control: no-store`，一张都不落盘）
+         #   ⇒ 禁扩展 + 禁组件更新 + 限死磁盘缓存：profile 从 ~171 MB 降到 ~15 MB
+         "--disable-extensions",
+         "--disable-component-update",
+         "--disk-cache-size=16"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     print("[OK ] Edge 独立窗口已启动（pid=%d）—— 关掉窗口即退出。" % proc.pid)
     # ⚠️ **v1.4.2：不要再 `proc.wait()` 当作「用户关了窗口」** ——

@@ -268,13 +268,21 @@ internal static class Launcher
         {
             Directory.CreateDirectory(EdgeProfile);
             ProcessStartInfo psi = new ProcessStartInfo(edge);
+            // ⚠️ **这个 profile 是修改器专属的**（`data/cache/edge`）——
+            //   Edge 首次初始化它会写一堆**页面根本用不到**的东西：
+            //   账号里的扩展清单（实测装进 17 个 / 118 MB）+ AI 模型 20 MB + 组件包 16 MB；
+            //   而页面自己的缓存只有 ~6 MB（贴图走 `Cache-Control: no-store`，一张都不落盘）
+            //   ⇒ 禁扩展 + 禁组件更新 + 限死磁盘缓存：profile 从 ~171 MB 降到 ~15 MB
             psi.Arguments =
                 "--app=" + url +
                 " --user-data-dir=\"" + EdgeProfile + "\"" +
                 " --no-first-run --no-default-browser-check" +
                 " --force-device-scale-factor=1" +
                 " --window-size=1500,940" +
-                " --disable-features=Translate,msEdgeSidebarV2,msEdgeShoppingAssistant";
+                " --disable-features=Translate,msEdgeSidebarV2,msEdgeShoppingAssistant" +
+                " --disable-extensions" +
+                " --disable-component-update" +
+                " --disk-cache-size=16";
             psi.UseShellExecute = false;
             browser = Process.Start(psi);
             if (browser == null)
