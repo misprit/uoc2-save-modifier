@@ -20,6 +20,10 @@ steamapps/workshop/content/809230/3848469654/
 在 Steam 客户端里：创意工坊 → 已订阅 → 本项目 → 文件。
 In the Steam client: Workshop -> Subscribed -> this item -> Files.
 
+切换语言 / Switch to English
+初始读档页面右上角按钮是切换语言选项。支持中英文和跟随存档语言。
+The button on upper-right corner of the save file selection page is language change selector. Support Chi & Eng.
+
 存档在哪 / Where your saves live
 存档在游戏自己的目录里（`%LOCALAPPDATA%\.uoc2\save`），**不在**本工具的文件夹里 ⇒ Steam 更新不会弄丢你的存档。本工具默认直接读那一份。
 Your saves live in the game's own folder (`%LOCALAPPDATA%\.uoc2\save`), NOT in this tool's folder, so Steam updates never touch them. This tool reads that folder directly by default.
