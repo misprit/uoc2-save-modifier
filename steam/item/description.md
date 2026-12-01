@@ -40,6 +40,10 @@ Every write takes a backup of the original save first, and you can undo in one c
 手牌里不能直接加空降 / 登陆卡（保守兜底，卡牌商店侧不受影响）；总部经验 / 经验目标不能手改（游戏按战役规模动态重算，想升级请改分支等级 / 技能专精）；
 You cannot add airborne / landing cards directly to your hand (a conservative safeguard; the card shop is unaffected). HQ experience and experience targets cannot be edited by hand (the game recomputes them from campaign size). 
 
+杀毒软件提示 / Antivirus notice
+360 / 火绒 / 腾讯电脑管家等安全软件有时会拦截本工具自带的 python 运行时（未签名、从用户可写目录运行），表现为双击后报「服务没能启动」。解决办法：把解压出来的整个文件夹加进该杀毒软件的信任区（白名单），再重新运行 —— 不需要关闭防护。
+Some antivirus software (360, Huorong, Tencent PC Manager, …) may block the bundled python runtime (unsigned, run from a user-writable folder). The symptom is 「服务没能启动 / Service failed to start」. Fix: add the whole extracted folder to that antivirus' trust list (whitelist) and run again — no need to disable protection.
+
 作者：烟柳边城 misprit（非官方工具，与游戏开发商无关）
 Author: 烟柳边城 misprit (unofficial tool, not affiliated with the game's developer)
 
