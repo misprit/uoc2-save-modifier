@@ -9,7 +9,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-__all__ = ["save_root", "find_saves", "game_dir", "web_html", "pick_save"]
+__all__ = ["save_root", "find_saves", "game_dir", "web_html", "pick_save",
+           "game_data_has_test_fixtures"]
 
 
 def save_root() -> Path:
@@ -42,6 +43,35 @@ def game_dir() -> Path | None:
         return Path(env)
     from save_modifier_core.paths import detect_game_dir
     return detect_game_dir()
+
+
+def game_data_has_test_fixtures() -> bool:
+    """游戏包里有没有**别的项目放进来的测试夹具**。
+
+    ⚠️ 别的项目（兄弟 mod）会把自己的测试夹具放进游戏目录的
+    `data/entity_types/**`（实测命名 `*_test_fixture_dlc4.yml`）
+    ⇒ **游戏本体的类型数量会变**（特种兵 375 → 381 …）
+    ⇒ 断言"游戏本体有多少种类型"的用例这时**不适用**。
+
+    ⇒ 检测到夹具就让那组断言**跳过**（**不是**改期望数字 ——
+      夹具是别的项目的临时数据，与游戏本体内容无关）。
+    """
+    try:
+        from save_modifier_core.paths import CorePaths
+        paths = CorePaths.discover()
+    except Exception:
+        return False
+    for pkg in paths.packages():
+        d = pkg / "data" / "entity_types"
+        if not d.is_dir():
+            continue
+        try:
+            for p in d.rglob("*.yml"):
+                if "fixture" in p.name.lower():
+                    return True
+        except OSError:
+            continue
+    return False
 
 
 def web_html() -> str:

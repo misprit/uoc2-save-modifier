@@ -29,7 +29,10 @@ class TestCatalogCounts(unittest.TestCase):
     def setUpClass(cls):
         cls.paths = CorePaths.discover()
         cls.cat = Catalog(cls.paths)
-        cls.skip = not cls.paths.packages()
+        # ⚠️ **游戏包里有别的项目的测试夹具 ⇒ 这组计数断言不适用** ⇒ 跳过
+        #   （夹具会改变类型数量；**期望数字一个字没动**）
+        from ._helpers import game_data_has_test_fixtures
+        cls.skip = (not cls.paths.packages()) or game_data_has_test_fixtures()
 
     def setUp(self):
         if self.skip:

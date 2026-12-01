@@ -22,9 +22,26 @@ import unittest
 
 def _catalog():
     from save_modifier_core.catalog import Catalog
+    from save_modifier_core.paths import CorePaths
     try:
-        cat = Catalog()
+        paths = CorePaths.discover()
+        # ⚠️ **没有游戏包就跳过**（与 `test_catalog.py` 同一判据）。
+        #   这些用例断言的是**游戏包里的内容**（多少种特种兵/单位/卡牌）——
+        #   没装游戏时根本无从断言。
+        #   ⚠️ 原来只在"抛异常"时跳过；而"游戏目录在、但没有类型数据"时
+        #   `_index()` 返回**空字典**（不抛异常）⇒ 断言 0 != 375 ⇒ **在没有游戏的
+        #   机器上照样红**（这正是随包测试要避免的情形）。
+        if not paths.packages():
+            raise unittest.SkipTest("本机没找到游戏包目录，跳过")
+        # ⚠️ **游戏包里有别的项目的测试夹具 ⇒ 这组断言不适用** ⇒ 跳过
+        #   （夹具会改变类型数量：特种兵 375 → 381 …；**期望数字一个字没动**）
+        from ._helpers import game_data_has_test_fixtures
+        if game_data_has_test_fixtures():
+            raise unittest.SkipTest("游戏包里有别的项目的测试夹具，这组计数断言暂不适用")
+        cat = Catalog(paths)
         cat.spec_type_names()
+    except unittest.SkipTest:
+        raise
     except Exception as exc:            # pragma: no cover —— 没装游戏
         raise unittest.SkipTest(f"找不到游戏目录，跳过：{exc}")
     return cat
