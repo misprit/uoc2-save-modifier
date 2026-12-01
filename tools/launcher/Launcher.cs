@@ -118,6 +118,7 @@ internal static class Launcher
         }
 
         // ② 起服务（**不拉窗口** —— 浏览器归本启动器管）
+        Log("[launcher] 起服务：python\\python.exe -u -m save_modifier_web.server");
         ProcessStartInfo psi = new ProcessStartInfo(
             py, "-u -m save_modifier_web.server --serve --no-browser");
         psi.WorkingDirectory = Root;
@@ -133,7 +134,9 @@ internal static class Launcher
         }
 
         // stderr 也要抽走（管道满了服务会卡住）
-        Thread errThread = new Thread(delegate() { Drain(proc.StandardError); });
+        // ⚠️ **而且要写进日志**：以前只是抽走（丢掉）⇒ 玩家报障时 python 的
+        // traceback 一行都没留下，排障只能靠猜（"服务没能启动"就是那时候查不动的）。
+        Thread errThread = new Thread(delegate() { DrainErr(proc.StandardError); });
         errThread.IsBackground = true;
         errThread.Start();
 
@@ -148,11 +151,34 @@ internal static class Launcher
 
         if (url == null)
         {
-            Log("[launcher] 60 秒内没拿到服务地址 ⇒ 放弃");
+            // ⚠️ **两种失败必须分开说**（以前一律说"60 秒内没拿到地址"）：
+            //   · **进程已退出** ⇒ 几乎一定是 python 根本没跑起来
+            //     （杀软拦截 / 解压不完整）—— 现实是 0.1 秒就放弃了，
+            //     说成"超时"会把排障方向完全带偏；
+            //   · **进程还在跑但超时** ⇒ 启动太慢（杀软实时扫描 / 慢盘 / 深路径）。
+            bool exited = proc.HasExited;
+            int code = -1;
+            try { if (exited) { code = proc.ExitCode; } } catch { }
             Kill(proc);
             TryDelete(urlFile);
-            Fail("服务没能启动（60 秒内没拿到地址）。\r\n\r\n日志在：\r\n"
-               + LogFile);
+            if (exited)
+            {
+                Log("[launcher] 服务进程已退出（码=" + code + "）⇒ 没拿到地址");
+                Fail("服务进程已退出（没拿到地址，退出码 " + code + "）。\r\n\r\n"
+                   + "最常见的两个原因：\r\n"
+                   + "· 杀毒软件拦截/隔离了 python.exe\r\n"
+                   + "  （Windows 安全中心 → 病毒和威胁防护 → 保护历史记录）\r\n"
+                   + "· 解压不完整（文件被杀软删了）—— 请重新完整解压\r\n\r\n"
+                   + "python 自己的报错在日志里：\r\n" + LogFile);
+            }
+            else
+            {
+                Log("[launcher] 60 秒内没拿到服务地址（进程还活着 ⇒ 太慢）⇒ 放弃");
+                Fail("服务 60 秒内没给出地址（进程还活着，只是太慢）。\r\n\r\n"
+                   + "常见原因：杀毒软件在实时扫描整个目录、放在慢盘/网络盘、\r\n"
+                   + "目录路径太深。\r\n\r\n"
+                   + "详细信息在日志里：\r\n" + LogFile);
+            }
             return 1;
         }
         if (!WriteAll(urlFile, url))
@@ -236,11 +262,20 @@ internal static class Launcher
         return null;
     }
 
-    private static void Drain(StreamReader r)
+    /// <summary>把 python 的 stderr 逐行写进日志（**不丢掉**）。
+    ///
+    /// ⚠️ 以前这里只是抽走（管道满了服务会卡住，但内容全丢）⇒
+    /// 玩家报「服务没能启动」时，我们**拿不到任何原因**。
+    /// </summary>
+    private static void DrainErr(StreamReader r)
     {
         try
         {
-            while (r.ReadLine() != null) { }
+            string line;
+            while ((line = r.ReadLine()) != null)
+            {
+                Log("[py] " + line);
+            }
         }
         catch { }
     }
