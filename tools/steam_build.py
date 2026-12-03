@@ -45,6 +45,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 DIST = REPO / "dist"
 OUT_ROOT = REPO / "steam" / "build"
+ITEM_DIR = REPO / "steam" / "item"
 
 #: 包根目录名（build_dist.py 打的顶层目录）
 PKG_PREFIX = "uoc2-save-modifier"
@@ -72,9 +73,48 @@ REQUIRED = (
     "uoc2-save-modifier/src/save_modifier_core/data/campaign_index.json",
 )
 
+#: **分语言的源文案**（Steam 创意工坊的标题/描述**按语言分槽存放**）。
+#:
+#: ⚠️ **SteamCMD 只能写默认槽（english）** —— VDF 里没有语言字段
+#: （官方文档的键只有 appid/publishedfileid/contentfolder/previewfile/
+#: visibility/title/description/changenote）⇒ 别的语言只能在
+#: **Steam 客户端 / 社区网页的编辑窗口**里逐语言填。
+#:
+#: 语言码用 Steam 的 **API 语言码**（schinese / tchinese / english …）。
+LANG_FILES = {
+    "en": ("title.en.txt", "description.en.md"),
+    "zh-CN": ("title.zh-CN.txt", "description.zh-CN.md"),
+}
+
+#: SteamCMD 上传默认写 english 槽 ⇒ VDF 默认取英文那份。
+DEFAULT_LANG = "en"
+
+#: 源文案里的版本占位符（由本脚本替换成真实版本号 ⇒ 不会写死成旧版本）。
+VERSION_PLACEHOLDER = "{version}"
+
 #: SteamCMD 的 visibility 枚举（**与游戏内那套不是一回事** —— 实测，勿混用）：
 #: `0` = 公开列出，`2` = 私有，`3` = 未列出。
 VISIBILITY = {"public": "0", "private": "2", "unlisted": "3"}
+
+
+def read_texts(lang: str, ver: str) -> tuple:
+    """取指定语言的标题与描述（标题取首行；`{version}` 替换成真实版本号）。
+
+    ⚠️ 标题只取**首行** —— 源文件里第一行就是标题，其余是描述。
+    """
+    if lang not in LANG_FILES:
+        raise ValueError("未知语言 %r（可选：%s）"
+                         % (lang, " / ".join(sorted(LANG_FILES))))
+    tfile, dfile = LANG_FILES[lang]
+    tpath = ITEM_DIR / tfile
+    dpath = ITEM_DIR / dfile
+    for p in (tpath, dpath):
+        if not p.is_file():
+            raise FileNotFoundError("缺少文案源文件：%s" % p)
+    title = tpath.read_text(encoding="utf-8").strip().splitlines()[0]
+    description = dpath.read_text(encoding="utf-8").strip()
+    description = description.replace(VERSION_PLACEHOLDER, ver)
+    return title, description
 
 
 def version() -> str:
@@ -142,7 +182,7 @@ def write_vdf(tag: str, ver: str, content_dir: Path, preview: Path,
 
 
 def build(dry: bool = False, visibility: str = "private",
-          preview_kind: str = "thumbnail") -> int:
+          preview_kind: str = "thumbnail", lang: str = DEFAULT_LANG) -> int:
     ver = version()
     tag = "v" + ver
     zpath = DIST / ("uoc2-save-modifier-%s.zip" % tag)
@@ -232,9 +272,8 @@ def build(dry: bool = False, visibility: str = "private",
     log("       清单（**不在**上传内容里）：%s" % mpath.name)
 
     # ---- 6. 生成 Steam 提交文件（workshop_item.vdf）----
-    item_dir = REPO / "steam" / "item"
-    title = (item_dir / "title.txt").read_text(encoding="utf-8").strip().splitlines()[0]
-    description = (item_dir / "description.md").read_text(encoding="utf-8").strip()
+    item_dir = ITEM_DIR
+    title, description = read_texts(lang, ver)
     # changenote = changelog.md 里最新的一段（第一个 "## " 标题到下一个 "## "）
     cl = (item_dir / "changelog.md").read_text(encoding="utf-8")
     parts = cl.split("\n## ")
@@ -282,6 +321,8 @@ def build(dry: bool = False, visibility: str = "private",
                     visibility=vis)
     log("[OK ] Steam 提交文件：%s" % vdf.name)
     log("       previewfile = %s" % preview.name)
+    log("       文案语言   = %s（**SteamCMD 只写 english 槽** ⇒ 别的语言"
+        "要在 Steam 客户端/网页的编辑窗口里逐语言填）" % lang)
     log("       ⚠️ 首次上传后把 item 的 publishedfileid 回填到 steam/item/item_id.txt")
 
     log("")
@@ -303,8 +344,10 @@ def main() -> int:
                     help="物品可见性（SteamCMD 枚举：public=0 / private=2 / unlisted=3）")
     ap.add_argument("--preview", default="thumbnail", choices=("thumbnail", "cover"),
                     help="item 的主预览图（封面）：thumbnail=方形缩略封面 / cover=1920×1080 宣传图")
+    ap.add_argument("--lang", default=DEFAULT_LANG, choices=sorted(LANG_FILES),
+                    help="VDF 里放哪一份文案（**只影响 SteamCMD 写的那个槽**）")
     args = ap.parse_args()
-    return build(args.dry, args.visibility, args.preview)
+    return build(args.dry, args.visibility, args.preview, args.lang)
 
 
 if __name__ == "__main__":

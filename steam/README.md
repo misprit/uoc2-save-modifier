@@ -9,8 +9,10 @@
 steam/
 ├── README.md                 ← 本文件（唯一手册）
 ├── item/                     ← 源资产：文案（**进 git**）
-│   ├── title.txt               item 标题（中英一行）
-│   ├── description.md          item 描述（**中英混排单文件** —— Steam 只有一个描述字段）
+│   ├── title.en.txt            item 标题（英文）
+│   ├── title.zh-CN.txt         item 标题（简体中文）
+│   ├── description.en.md       item 描述（英文，**BBCode** 格式）
+│   ├── description.zh-CN.md    item 描述（简体中文，**BBCode** 格式）
 │   ├── changelog.md            每次更新的变更说明（追加式）
 │   └── item_id.txt             上传后回填 item 的 publishedfileid
 ├── art/                      ← 源资产：图（**进 git**，**每张 < 1 MB**）
@@ -46,6 +48,10 @@ python tools\steam_shots.py     :: 重拍预览图 + 重拼封面/缩略封面�
 （同一个游戏、同一个创意工坊）：`appid / publishedfileid / contentfolder / previewfile /
 visibility / title / description / changenote`。标题、描述、更新说明都从 `steam/item/` 自动填好，
 **不用手抄**。
+
+⚠️ **VDF 里放哪一份文案 ⇒ `--lang` 决定**（默认 `en`）：
+`--lang zh-CN` ⇒ VDF 里是中文那份。**但 SteamCMD 只会写 english 槽**
+（见第四节之二之二）⇒ 想让中文玩家看到中文，**必须在客户端/网页里另外填中文槽**。
 
 `steam_build.py` 会自检：版本号一致、必需文件齐全（启动器 exe / python / 界面 / 词表…）、
 并生成 `steam-manifest.json`（文件数 / 总字节 / 每个文件的 sha256）。
@@ -88,6 +94,42 @@ visibility / title / description / changenote`。标题、描述、更新说明�
   但客户端不能替换载荷，载荷更新只能走 SteamCMD ⇒ 实际还是要混用，
   那就按"载荷一律走 SteamCMD，其余走客户端"分工，并告诉我客户端改了什么）。
 
+### ⭐ 多语言标题 / 简介（2026-12-03 实测）
+
+**Steam 创意工坊的标题与描述是按语言分槽存放的** —— 玩家看到哪一份，取决于他 Steam 客户端的语言。
+
+依据：
+
+* **官方 API**：`ISteamUGC::SetItemUpdateLanguage( handle, pchLanguage )` ——
+  *"Sets the language of the title and description that will be set in this item update …
+  If this is not set then \"english\" is assumed."*
+  （`SetItemDescription` 的说明里同样写着 *"You can set what language this is for by
+  using SetItemUpdateLanguage"*）；
+* **社区作者也能用**：实测普通社区物品 `3596857088` 在 `l=english` 与 `l=schinese` 下
+  返回**不同的标题和描述** ⇒ 不是开发者专属功能；
+* **入口**：Steam 社区网页 `https://steamcommunity.com/sharedfiles/itemedittext?id=<物品ID>`
+  （**匿名访问会被 302 到物品页** ⇒ 要登录 + 是作者）。
+
+| 谁来写 | 能写哪些语言 | 怎么写 |
+|---|---|---|
+| **SteamCMD（我们这边的流水线）** | **只有 english 一个槽** | `workshop_item_<版本>.vdf` 的 `title` / `description` —— VDF **没有语言字段**（官方键只有 appid / publishedfileid / contentfolder / previewfile / visibility / title / description / changenote） |
+| **Steam 客户端 / 社区网页编辑窗口** | **逐语言**（每个语言槽一个下拉） | 客户端：创意工坊 → 我的创意工坊内容 → 右键 →「编辑…」；网页：`sharedfiles/itemedittext?id=<物品ID>` |
+
+⇒ **分工**：**载荷（那个 zip）走 SteamCMD**；**文案按语言在客户端/网页里逐语言填**。
+仓库侧对应 `steam/item/` 下的**分语言源文件**（`title.en.txt` / `title.zh-CN.txt` /
+`description.en.md` / `description.zh-CN.md`）—— 填的时候直接照着对应那份复制。
+
+⚠️ **两条已知的坑（都实测过）**
+
+1. **描述走 BBCode，不吃 Markdown** ⇒ `**加粗**` 会**原样显示星号**（线上现状就是如此）
+   ⇒ 文案里一律写 `[b]加粗[/b]`；
+2. **VDF 里不能有 ASCII 直双引号** ⇒ KeyValues 解析器会把它当字符串结束 ⇒
+   **描述被静默截断**（实测 1198 / 3780 字符）⇒ 文案里用中文弯引号 “ ”。
+
+⚠️ **顺序风险（未实测）**：SteamCMD 上传是**整份配置覆盖** ⇒ 它会不会把**别的语言槽**也清掉，
+**没有实测过**。⇒ 稳妥做法：**先在客户端把各语言槽填好，再跑 SteamCMD 传载荷**，
+传完**回到物品页用不同 `&l=` 参数复核**（`l=english` / `l=schinese` / `l=german` 各看一次）。
+
 ### 手工上传（第一次建物品）怎么做
 
 现在这条 item 已经建好了，**不需要再手工建**。
@@ -115,8 +157,8 @@ python tools\steam_shots.py        :: ⇒ steam/art/cover.png + previews/*.png
 
 ### 第 2 步：在 Steamworks 后台建 item
 
-* 标题 → `steam/item/title.txt`（中英一行）；
-* 描述 → `steam/item/description.md`（**中英混排**；照兄弟 mod 的先例，一个 item 一个描述字段）；
+* 标题 → `steam/item/title.<语言>.txt`（**每个语言一份**）；
+* 描述 → `steam/item/description.<语言>.md`（**每个语言一份**，**BBCode** 格式）；
 * 更新说明 → `steam/item/changelog.md` 的最新一段（`steam_build.py` 已填进 VDF）；
 * 内容目录 → `steam/build/v1.5.1/`（**里面只有那一个修改器压缩包**）；
 * **主预览图（item 封面）= `steam/art/thumbnail.png`（512×512 方形）** ——
@@ -199,8 +241,11 @@ UoC2 的游戏本体**不读**创意工坊包（`paths.pyc::init_packages(mod_pa
 - [ ] `python tools\steam_build.py` 成功，且 `steam/build/v<版本>/` 里的 exe 能双击启动；
 - [ ] `steam/art/cover.png`、`thumbnail.png` 与 `previews/*.png` 是**当前界面**的（界面改过就重拍）；
 - [ ] **每张图都 < 1 MB**（Steam 会拒超限的图；脚本已自动压过，替换图后自己再确认一遍）；
-- [ ] 描述用的是 `steam/item/description.md`（中英混排那一版）；
+- [ ] 描述用的是 `steam/item/description.<语言>.md`（**按语言各一份**，BBCode 格式）；
+- [ ] **各语言槽都填过了**（客户端/网页里逐语言过一遍）⇒ 用 `&l=english` / `&l=schinese`
+      各访问一次物品页复核标题与描述都对了；
+- [ ] 描述里**没有 ASCII 直双引号**、**没有 Markdown `**` 粗体**（`tests/test_steam_multilang.py` 守着）；
 - [ ] 描述里的下载链接指向 **GitHub Releases**（备用渠道，Steam 万一有问题还能拿到）；
-- [ ] `steam/item/changelog.md` 追加了本次变更；
+- [ ] `steam/item/changelog.md` 追加了本次变更（**更新说明也只能进 english 槽** —— 走 SteamCMD）；
 - [ ] 上传后订阅实测过（能启动、能改、存档没被动）；
 - [ ] `docs/发布清单.md` 回填了 item id 与地址。
