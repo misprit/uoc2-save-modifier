@@ -1,1 +1,1 @@
-Unity of Command 2 Save Editor (Standalone Tool)
+UoC2 Save Editor (Standalone Tool)

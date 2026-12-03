@@ -1,5 +1,5 @@
 Unity of Command 2 Save Editor
-Version {version} | Windows | Standalone tool (not game content)
+Version {version} | Standalone tool (not game content)
 
 [b]Manual launch required[/b]
 This is a [b]standalone tool[/b], not a game mod: subscribing only downloads one zip file. Nothing is installed into the game, and you do not need to copy anything into the game folder.
@@ -13,7 +13,7 @@ Campaign progress (prestige / score); units (experience, strength, movement / ac
 
 [b]Download location[/b]
 steamapps/workshop/content/809230/3848469654/
-In the Steam client: Workshop -> Subscribed -> this item -> Files.
+Or in the Steam client: Workshop -> Subscribed -> this item -> Files.
 
 [b]Language[/b]
 The button in the upper-right corner of the save file selection page is the language change selector. Chinese and English are supported, and it can follow the language of the save file.
@@ -27,11 +27,8 @@ Windows 10 / 11 (Edge ships with it, no extra browser needed) and the game folde
 [b]Undo[/b]
 Every write takes a backup of the original save first, and you can undo in one click; backups can also be recycled from the overview page. They live in the bak/ folder of this tool.
 
-[b]Known limitations[/b]
-You cannot add airborne / landing cards directly to your hand (a conservative safeguard; the card shop is unaffected). HQ experience and experience targets cannot be edited by hand (the game recomputes them from campaign size).
-
 [b]Antivirus notice[/b]
-360 / Huorong / Tencent PC Manager and other security software may block the bundled python runtime (unsigned, run from a user-writable folder). The symptom is 「服务没能启动 / Service failed to start」. Fix: add the whole extracted folder to that antivirus' trust list (whitelist) and run again - no need to disable protection.
+Security software may block the bundled python runtime (unsigned, run from a user-writable folder). The symptom is 「服务没能启动 / Service failed to start」. Fix: add the whole extracted folder to that antivirus' trust list (whitelist) and run again - no need to disable protection.
 
 Author: 烟柳边城 misprit (unofficial tool, not affiliated with the game's developer)
 
