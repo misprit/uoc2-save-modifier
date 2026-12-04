@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from . import yamlio
 from .capabilities import Capabilities
 from .objectives import is_captured, reset_check
+from .weather import weather_counts
 from .turns import difficulty_extra, num_turns
 from .discovery import SaveInfo
 from .paths import CorePaths
@@ -882,6 +883,7 @@ class Save:
             "extra_turns": 0,
             "num_turns": None,
             "min_objective_turns": None,
+            "weather": None,
             "objectives": [],
         }
         d = self.battle_dir()
@@ -906,6 +908,13 @@ class Save:
                 out["num_turns"] = num_turns(b, extra)
             if tn is not None:
                 out["min_objective_turns"] = tn + 1
+        # 天气网格（战斗层的 `weather.npz`）—— 界面显示「多少格雪/泥」
+        raw_weather = self.read_bytes("%s/weather.npz" % d)
+        if raw_weather:
+            try:
+                out["weather"] = weather_counts(raw_weather)
+            except Exception:
+                out["weather"] = None
         objs = self.read_yaml("%s/objectives.yml" % d, [])
         if isinstance(objs, list):
             for o in objs:

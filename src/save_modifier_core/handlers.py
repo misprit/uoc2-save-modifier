@@ -25,6 +25,7 @@ from .edits import UNSET, Edit
 from .packing import rewrite_inner_zip
 from .objectives import RESET_OK_ZH, RESET_REASON_ZH, reset_check, reset_fields
 from .turns import difficulty_extra, num_turns
+from .weather import clear_bad_weather
 
 __all__ = ["Outcome", "apply_edit"]
 
@@ -3030,6 +3031,69 @@ def _battle_objective_reset(w, e: Edit) -> Outcome:
 
 
 
+def _battle_clear_weather(w, e: Edit) -> Outcome:
+    """清除当前战斗的恶劣天气（`Edit.battle_clear_weather`）。
+
+    写两处（**必须一起**）：
+    ① 战斗层 `games/<场景>/weather.npz`（每格一个天气 id 的网格）；
+    ② `games/<场景>/archive` 内层**每个快照**的 `weather.npz`
+       —— 游戏内撤销会用快照覆盖回来（与 `base_num_turns` 同一个坑）。
+
+    ⚠️ 只改天气（snow/mud → dry），**不动地形**、**不改 `weather_hint`**。
+    """
+    oc = Outcome()
+    battle_dir = w.save.battle_dir()
+    if battle_dir is None:
+        oc.errors.append("当前存档没有进行中的战斗 —— 天气是战斗里的东西")
+        return oc
+    entry = "%s/weather.npz" % battle_dir
+    if not w.require(w.caps.can_edit_turns, "weather", entry):
+        return oc
+    raw = w.save.read_bytes(entry)
+    if not raw:
+        oc.errors.append("这个战斗没有天气数据（%s）" % entry)
+        return oc
+    try:
+        new_raw, cleared = clear_bad_weather(raw)
+    except Exception as exc:
+        oc.errors.append("处理 %s 失败：%s" % (entry, exc))
+        return oc
+    if cleared:
+        w.bin_payload(entry, new_raw)
+
+    # ---- archive 内层快照同步（防撤销回退）----
+    entry_arc = "%s/archive" % battle_dir
+    raw_arc = w.save.read_bytes(entry_arc)
+    synced = 0
+    if raw_arc:
+        try:
+            import io as _io
+            import zipfile as _zipfile
+
+            replacements: dict[str, bytes] = {}
+            with _zipfile.ZipFile(_io.BytesIO(raw_arc), "r") as inner:
+                for info in inner.infolist():
+                    if not info.filename.endswith("weather.npz"):
+                        continue
+                    try:
+                        new, n = clear_bad_weather(inner.read(info.filename))
+                    except Exception:
+                        continue
+                    if n:
+                        replacements[info.filename] = new
+                        synced += n
+            if replacements:
+                w.bin_payload(entry_arc, rewrite_inner_zip(raw_arc, replacements))
+        except Exception as exc:
+            oc.errors.append("同步 archive 内层快照失败：%s" % (exc,))
+            return oc
+
+    oc.summary = ("清除恶劣天气：战斗层 %d 格 + 内层快照 %d 格 改成正常（dry）"
+                  % (cleared, synced))
+    return oc
+
+
+
 # ---------------------------------------------------------------- 分发表
 
 _HANDLERS = {
@@ -3065,6 +3129,7 @@ _HANDLERS = {
     "battle_total_turns": _battle_total_turns,
     "battle_objective_turns": _battle_objective_turns,
     "battle_objective_reset": _battle_objective_reset,
+    "battle_clear_weather": _battle_clear_weather,
 }
 
 

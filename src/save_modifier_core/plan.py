@@ -201,6 +201,10 @@ RUIN_SNAPSHOT_RE = re.compile(r"^games/[^/]+/(?:cities|forts)\.yml$")
 #: **战斗层**那份 `hqs.yml`（`games/<场景>/hqs.yml`）—— 属于 L3。
 BATTLE_HQ_ROSTER_RE = re.compile(r"^games/[^/]+/hqs\.yml$")
 
+#: **战斗层**的**天气网格**（`games/<场景>/weather.npz`，独立场景 `game/weather.npz`）
+#: —— 二进制条目（L3），写它是为了「清除恶劣天气」。
+BATTLE_WEATHER_RE = re.compile(r"^(?:games/[^/]+|game)/weather\.npz$")
+
 #: **回合数**要写的那两张（L3 例外 ③，用户 2026-12-04 批准）——
 #: `objectives.yml`（各目标期限）与 `archive`（内层快照，防撤销回退）。
 #: ⚠️ **只放行当前战斗目录下的**（见 `writable_entries`）。
@@ -218,7 +222,8 @@ def _layer_of(entry: str) -> str:
     （外部审阅报告 P1-7）。
     """
     if (_BATTLE_MAIN_RE.match(entry) or RUIN_SNAPSHOT_RE.match(entry)
-            or BATTLE_HQ_ROSTER_RE.match(entry)):
+            or BATTLE_HQ_ROSTER_RE.match(entry)
+            or BATTLE_WEATHER_RE.match(entry)):
         return "L3"
     if entry.endswith("/archive"):
         # **回合历史（L4）** —— 唯一的 L4 例外：加回合要同步改内层快照，
@@ -255,7 +260,8 @@ def writable_entries(save) -> set:
     if battle_dir:
         out.add("%s/main.yml" % battle_dir)
         # 回合数（L3 例外 ③ + 唯一的 L4 例外）—— **只放行当前战斗目录下的**
-        for extra in ("objectives.yml", "archive"):
+        # `weather.npz` = 战斗层的**天气网格**（清恶劣天气要写它）。
+        for extra in ("objectives.yml", "archive", "weather.npz"):
             name = "%s/%s" % (battle_dir, extra)
             if save.has(name):
                 out.add(name)

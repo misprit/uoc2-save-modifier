@@ -4104,6 +4104,8 @@ function pageTurns(w){
   w.innerHTML = L2(`<div class="panel"><h3>回合</h3><div class="pbody">
     <div class="fine">{0}：<input class="numin" id="turns_total" type="number" value="{1}" title="{7}">　{2}：<b>{3}</b>　{4}：<b id="turns_limit">{5}</b></div>
     <div class="fine">{6}</div>
+    <div class="fine" style="margin-top:8px">{15}　{17}</div>
+    <div style="margin-top:6px">{16}</div>
     <table class="tbl" style="margin-top:8px">
       <thead><tr><th>{8}</th><th>{9}</th><th>{10}</th><th>{11}</th><th>{12}</th><th>{13}</th></tr></thead>
       <tbody>{14}</tbody>
@@ -4114,8 +4116,39 @@ function pageTurns(w){
     L("实际结算上限"), esc(String(limit===null?"—":limit)),
     L("总回合上限决定战斗什么时候结束；目标的期限决定目标什么时候算达成 —— 两块可以分开改。期限填 -1 = 无期限。"),
     L("不能小于当前回合"),
-    L("目标"), L("类型"), L("期限（回合）"), L("坚守（回合）"), L("状态"), L("操作"), rows);
+    L("目标"), L("类型"), L("期限（回合）"), L("坚守（回合）"), L("状态"), L("操作"), rows,
+    turnsWeatherStats(), turnsWeatherButton(), L("把地图上所有雪/泥天气格都改成正常（dry）；只改天气，不动地形。"));
   bindTurnsInputs();
+}
+/* 天气统计（战斗层的 `weather.npz` 网格：每格一个天气 id） */
+function turnsWeatherStats(){
+  const w = ((VIEW&&VIEW.turns)||{}).weather;
+  if(!w) return L("这个战斗没有天气数据");
+  return L2("天气：正常 {0} 格 · 雪 {1} 格 · 泥 {2} 格", w.dry, w.snow, w.mud);
+}
+/* 「清除恶劣天气」按钮：没有恶劣天气时禁用；挂起后再点一次＝撤掉。 */
+function turnsWeatherButton(){
+  const w = ((VIEW&&VIEW.turns)||{}).weather;
+  const pend = PENDING.find(x=>x.kind==="battle_clear_weather");
+  const tip = L("把地图上所有雪/泥天气格都改成正常（dry）；只改天气，不动地形。");
+  if(pend){
+    return `<button class="btn" title="${esc(tip)}" onclick="turnsClearWeather()">${L("取消清除天气")}</button>`;
+  }
+  if(!w || !w.bad){
+    return `<button class="btn" disabled title="${esc(tip)}">${L("清除恶劣天气")}</button>`;
+  }
+  return `<button class="btn" title="${esc(tip)}" onclick="turnsClearWeather()">${L2("清除恶劣天气（{0} 格）", w.bad)}</button>`;
+}
+function turnsClearWeather(){
+  if(PENDING.find(x=>x.kind==="battle_clear_weather")){
+    dropPendingKind("battle_clear_weather", "weather");
+    paintPending(); show("turns"); return;
+  }
+  const w = ((VIEW&&VIEW.turns)||{}).weather;
+  if(!w || !w.bad) return;
+  setPending("battle_clear_weather", "weather", {},
+             L2("清除恶劣天气（{0} 格）", w.bad), w.bad);
+  paintPending(); show("turns");
 }
 function bindTurnsInputs(){
   const t = (VIEW && VIEW.turns) || {};

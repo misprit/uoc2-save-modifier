@@ -182,7 +182,7 @@ class TestEditKinds(unittest.TestCase):
         "card_store_remove", "card_store_add", "hand_restore", "theater_asset",
         "theater_asset_add", "theater_asset_remove",
         "city_restore", "battle_total_turns", "battle_objective_turns",
-        "battle_objective_reset",
+        "battle_objective_reset", "battle_clear_weather",
     }
 
     def test_kinds_are_frozen(self):
@@ -206,7 +206,8 @@ class TestEditKinds(unittest.TestCase):
                      "theater_asset_add", "theater_asset_remove",
                      "city_restore", "battle_total_turns",
                      "battle_objective_turns",
-                     "battle_objective_reset"):
+                     "battle_objective_reset",
+                     "battle_clear_weather"):
             self.assertTrue(callable(getattr(Edit, name)), name)
 
     def test_store_edits_take_sub_store(self):

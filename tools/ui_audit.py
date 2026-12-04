@@ -381,6 +381,21 @@ WALK = r"""
       if((PENDING||[]).find(x=>x.kind==='battle_total_turns'))
         throw new Error('改回原值后待应用没撤掉');
     });
+    /* ---------- 回合页：「清除恶劣天气」按钮 ---------- */
+    await step('回合页-清除恶劣天气按钮', async()=>{
+      PAGE='turns'; show('turns'); await sleep(800);
+      const btn = document.querySelector('#work button[onclick*="turnsClearWeather"]');
+      if(!btn) return;            /* 这个存档没有恶劣天气 ⇒ 跳过（不算失败） */
+      if(btn.disabled) throw new Error('有恶劣天气时按钮不该是禁用的');
+      const n = () => (PENDING||[]).filter(p=>p.kind==='battle_clear_weather').length;
+      const before = n();
+      btn.click(); await sleep(600);
+      if(n() !== before+1) throw new Error('点「清除恶劣天气」没进待应用');
+      const again = document.querySelector('#work button[onclick*="turnsClearWeather"]');
+      if(!again) throw new Error('挂起后按钮没了');
+      again.click(); await sleep(600);
+      if(n() !== before) throw new Error('再点一次没撤掉挂起');
+    });
     /* ---------- 回合页：状态列 + 「改回未决」按钮 ---------- */
     await step('回合页-状态列与重置按钮', async()=>{
       PAGE='turns'; show('turns'); await sleep(800);
@@ -509,15 +524,24 @@ def main() -> int:
         "--window-size=1600,1000", "--no-first-run", "--no-default-browser-check",
         url])
     tgt = None
+    # ⚠️ Edge 启动时可能同时打开**扩展页**（Tampermonkey 等）⇒
+    #    按「第一个 page target」挑会连到扩展页（没有 `openSave`）⇒ 整轮卡住。
+    #    ⇒ **优先挑 URL 里带 token 的那个**（token 在 query 里，只有我们的页面有）。
+    token = ""
+    try:
+        from urllib.parse import urlparse, parse_qs
+        token = (parse_qs(urlparse(url).query).get("t") or [""])[0]
+    except Exception:
+        pass
     for _ in range(60):
         time.sleep(1)
         try:
             raw = urllib.request.urlopen(
                 "http://127.0.0.1:%d/json/list" % port, timeout=5).read()
-            for t in json.loads(raw.decode("utf-8")):
-                if t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
-                    tgt = t
-                    break
+            pages = [t for t in json.loads(raw.decode("utf-8"))
+                     if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+            mine = [t for t in pages if token and token in (t.get("url") or "")]
+            tgt = (mine or pages or [None])[0]
             if tgt:
                 break
         except Exception:

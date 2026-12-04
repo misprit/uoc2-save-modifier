@@ -52,6 +52,7 @@ EDIT_KINDS = (
     "battle_total_turns",  # 战斗总回合上限（战斗层 main.yml + archive 快照）
     "battle_objective_turns",  # 某个目标的期限（战斗层 objectives.yml）
     "battle_objective_reset",  # 把「占领过又丢失」的目标改回未决
+    "battle_clear_weather",  # 清除战斗里的恶劣天气（雪/泥 → 正常）
 )
 
 #: 商店的两个子商店（`store.yml` = `{战线: {store: [...], elite_store: [...]}}`）
@@ -450,6 +451,22 @@ class Edit:
         return Edit("battle_total_turns", {"total": total})
 
     @staticmethod
+    def battle_clear_weather() -> "Edit":
+        """把当前战斗的**恶劣天气**（雪 / 泥）全部清成正常（dry）。
+
+        写两处：
+        ① 战斗层 `games/<场景>/weather.npz`（每格一个天气 id 的网格）；
+        ② `games/<场景>/archive` 内层**每个快照**的 `weather.npz`
+           —— 游戏内撤销会用快照覆盖回来，不同步改就白改。
+
+        ⚠️ **只改天气，不动地形**（`mud` 是天气不是地形类型：地形类型另有
+        `clear`/`tundra`/`desert`/…）。⚠️ **不改 `weather_hint`**：
+        网格在部署阶段生成一次就不再重算，而 `weather_hint` 只影响
+        AI 对天气的猜测与「重新部署」。
+        """
+        return Edit("battle_clear_weather", {})
+
+    @staticmethod
     def battle_objective_reset(objective_id: int) -> "Edit":
         """把一个「**占领过又丢失**」的目标改回「从未被玩家占领过」。
 
@@ -576,4 +593,6 @@ class Edit:
             return "目标 %s 的期限 → %s" % (p.get("objective_id"), p.get("turns"))
         if k == "battle_objective_reset":
             return "目标 %s 改回未决（重置为从未被占领）" % (p.get("objective_id"),)
+        if k == "battle_clear_weather":
+            return "清除战斗里的恶劣天气（雪/泥 → 正常）"
         return k

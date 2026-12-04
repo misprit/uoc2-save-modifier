@@ -122,5 +122,6 @@ class Capabilities:
             "restore_hand": "该存档没有会议检查点，无法恢复牌局",
             "theater_assets": "当前不在战斗中，战区资产由场景在开打时计算",
             "turns": "当前不在战斗中，回合数是战斗里的东西",
+            "weather": "当前不在战斗中，天气是战斗里的东西",
         }
         return reasons.get(feature, "该存档不支持此功能")
