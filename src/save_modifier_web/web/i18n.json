@@ -1164,7 +1164,8 @@
   "请求体必须严格包含 save_id 和 ids": "request body must contain exactly save_id and ids",
   "备份失败，已拒绝写回存档：{arg0}": "Backup failed; the save was not written: {arg0}",
   "总部 {hq_id} 的本回合是否已移动（moved）必须是 True / False（布尔），收到 {value}": "HQ {hq_id}'s moved-this-turn flag (moved) must be True / False (boolean), got {value}",
-  "总部 {hq_id} 的本回合是否已移动（moved）：{old_cn} → {new_cn}": "HQ {hq_id}'s moved-this-turn flag (moved): {old_cn} → {new_cn}"
+  "总部 {hq_id} 的本回合是否已移动（moved）：{old_cn} → {new_cn}": "HQ {hq_id}'s moved-this-turn flag (moved): {old_cn} → {new_cn}",
+  "内层 ZIP 里没有这些条目：{arg0}（内层共 {arg1} 条）": "inner ZIP has no such entries: {arg0} (the inner ZIP has {arg1} entries in total)"
  },
  "values": {
   "arg1": {

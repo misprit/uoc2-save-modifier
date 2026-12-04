@@ -32,6 +32,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -43,6 +44,7 @@ __all__ = [
     "list_entries",
     "repack",
     "repack_overlay",
+    "rewrite_inner_zip",
     "verify",
 ]
 
@@ -178,6 +180,61 @@ def repack_overlay(original: Path,
     report.changed = [n for n, h in new_entries if original_hashes.get(n) != h]
     report.reordered = [n for n, _ in new_entries] != old_order
     return report
+
+
+def rewrite_inner_zip(raw: bytes, replacements: Mapping[str, bytes]) -> bytes:
+    """按原**内层** ZIP 的条目清单、顺序与元数据重建，只换 `replacements` 里的内容。
+
+    为什么需要它
+    ------------
+    `games/<场景>/archive` 是**二层 ZIP** —— 外层 `.usg` 里的一个条目，它的内容
+    本身又是一个 ZIP。`repack_overlay` 只按**外层条目**覆盖，改不了内层。
+
+    做法与游戏自己的 `tools/serialization.pyc::UpdateableZipFile._rebuild_zip`
+    **同构**（遍历 `infolist()` 保序、只换内容、其余原样取回），但**保留元数据**
+    （`compress_type` / `external_attr` / `create_system` / `date_time`）——
+    游戏自己重建时只传文件名，元数据会丢；我们保下来只会更严格。
+
+    ⚠️ 游戏对 archive **没有任何完整性校验**（全 `lib/` 树无 checksum / 哈希 /
+    签名），`zipfile` 层的 CRC 由这里重打包时自动重算 ⇒ 游戏读到的 CRC 必然正确。
+
+    参数
+    ----
+    raw          : 内层 ZIP 的原始字节
+    replacements : {条目名: 新内容}；条目名必须是内层 ZIP 里**已存在**的
+
+    返回新的内层 ZIP 字节。`replacements` 为空时**原样返回 `raw`**（不重打包，
+    与游戏的 `_rebuild_zip` 一致）。
+
+    抛错
+    ----
+    * 内层不是合法 ZIP ⇒ `zipfile.BadZipFile`
+    * `replacements` 里有内层不存在的条目名 ⇒ `ValueError`
+      （宁可报错也不要静默丢掉 —— 那会让「改了但没生效」变得不可查）
+    """
+    if not replacements:
+        return raw
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw), "r") as src:
+        names = {i.filename for i in src.infolist()}
+        missing = sorted(set(replacements) - names)
+        if missing:
+            raise ValueError(
+                "内层 ZIP 里没有这些条目：%s（内层共 %d 条）"
+                % ("、".join(missing), len(names)))
+        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                data = replacements.get(info.filename)
+                if data is None:
+                    data = src.read(info.filename)
+                zi = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                zi.compress_type = info.compress_type
+                zi.external_attr = info.external_attr
+                zi.create_system = info.create_system
+                zi.comment = info.comment
+                dst.writestr(zi, data)
+    return out.getvalue()
 
 
 def repack(original: Path, work_dir: Path, output: Path, *,
