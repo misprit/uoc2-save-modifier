@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import yamlio
 from .capabilities import Capabilities
+from .objectives import is_captured, reset_check
 from .turns import difficulty_extra, num_turns
 from .discovery import SaveInfo
 from .paths import CorePaths
@@ -914,17 +915,25 @@ class Save:
                 if not isinstance(model, dict):
                     continue
                 st = o.get("state")
+                # 「能不能改回未决」—— 与核心库 `objectives.reset_check` 同一份口径
+                ok_reset, reset_code = reset_check(o, out.get("turn"))
                 out["objectives"].append({
                     "id": o.get("id"),
                     "name_brief": o.get("name_brief"),
                     "type": model.get("type"),
                     "turns": model.get("turns"),
                     "hold": model.get("hold"),
+                    "taken": model.get("_taken"),
                     "state": st,
                     "primary": bool(o.get("primary")),
+                    # 当前是否被占领（游戏的 `captured` = state >= 3）
+                    "captured": is_captured(st),
                     # 终态（2 = FAILED_FINAL / 4 = CAPTURED_FINAL）—— 改期限救不回来
                     "final": isinstance(st, int) and not isinstance(st, bool)
                              and st in (2, 4),
+                    # 能不能「改回未决」（占领过又丢失 + 期限未过）
+                    "resettable": bool(ok_reset),
+                    "reset_code": reset_code,
                 })
         return out
 

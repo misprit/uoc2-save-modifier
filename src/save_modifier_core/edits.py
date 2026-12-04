@@ -51,6 +51,7 @@ EDIT_KINDS = (
     "city_restore",       # 修复一座被摧毁的城市（废墟）—— 规范 §6.5
     "battle_total_turns",  # 战斗总回合上限（战斗层 main.yml + archive 快照）
     "battle_objective_turns",  # 某个目标的期限（战斗层 objectives.yml）
+    "battle_objective_reset",  # 把「占领过又丢失」的目标改回未决
 )
 
 #: 商店的两个子商店（`store.yml` = `{战线: {store: [...], elite_store: [...]}}`）
@@ -449,6 +450,25 @@ class Edit:
         return Edit("battle_total_turns", {"total": total})
 
     @staticmethod
+    def battle_objective_reset(objective_id: int) -> "Edit":
+        """把一个「**占领过又丢失**」的目标改回「从未被玩家占领过」。
+
+        只放开**一种**场景（用户 2026-12-04 定）：目标要求 X 回合占领并守住
+        （`model.type == 'take_hold'` 且 `model.hold > 0`），玩家占领过又丢失，
+        且**期限未过**（当前回合 < `model.turns`）⇒ 允许重置。
+
+        写两处：
+        ① 战斗层 `games/<场景>/objectives.yml` 的那一条：
+           `state` → 0、`end_turn_state` → 0、`turn_captured`/`earned` → null、
+           **`model._taken` → 0**（= 从未被占领）；
+        ② `games/<场景>/archive` 内层**每个快照**的 `objectives.yml` 里同一条
+           —— 游戏内撤销会用快照整体覆盖（不一起改 ⇒ 撤销后目标又变回失败）。
+
+        ⚠️ 声望/分数**不用回退**：目标被占领时加过、丢失时 `_set_uncaptured` 已扣回。
+        """
+        return Edit("battle_objective_reset", {"objective_id": objective_id})
+
+    @staticmethod
     def battle_objective_turns(objective_id: int, turns: int) -> "Edit":
         """把**当前战斗里某个目标的期限**改成绝对值 `turns`。
 
@@ -554,4 +574,6 @@ class Edit:
             return "战斗总回合上限 → %s" % p.get("total")
         if k == "battle_objective_turns":
             return "目标 %s 的期限 → %s" % (p.get("objective_id"), p.get("turns"))
+        if k == "battle_objective_reset":
+            return "目标 %s 改回未决（重置为从未被占领）" % (p.get("objective_id"),)
         return k

@@ -381,6 +381,22 @@ WALK = r"""
       if((PENDING||[]).find(x=>x.kind==='battle_total_turns'))
         throw new Error('改回原值后待应用没撤掉');
     });
+    /* ---------- 回合页：状态列 + 「改回未决」按钮 ---------- */
+    await step('回合页-状态列与重置按钮', async()=>{
+      PAGE='turns'; show('turns'); await sleep(800);
+      const heads = document.querySelectorAll('#work .tbl thead th');
+      if(heads.length < 6) throw new Error('回合页表格没有「状态」「操作」两列');
+      const btn = document.querySelector('#work .tbl button[onclick*="turnsToggleReset"]');
+      if(!btn) return;          /* 这个存档没有可重置的目标 ⇒ 跳过（不算失败） */
+      const n = () => (PENDING||[]).filter(p=>p.kind==='battle_objective_reset').length;
+      const before = n();
+      btn.click(); await sleep(600);
+      if(n() !== before+1) throw new Error('点「改回未决」没进待应用');
+      const again = document.querySelector('#work .tbl button[onclick*="turnsToggleReset"]');
+      if(!again) throw new Error('挂起后按钮没了');
+      again.click(); await sleep(600);
+      if(n() !== before) throw new Error('再点一次没撤掉挂起');
+    });
     await step('回合页-改目标期限', async()=>{
       const t=(VIEW.turns||{});
       if(!t.editable) return;

@@ -23,6 +23,7 @@ from .catalog import THEATER_ASSET_TYPES
 from .container import ORDER_LISTS, theater_group_index, theater_side_cn
 from .edits import UNSET, Edit
 from .packing import rewrite_inner_zip
+from .objectives import RESET_OK_ZH, RESET_REASON_ZH, reset_check, reset_fields
 from .turns import difficulty_extra, num_turns
 
 __all__ = ["Outcome", "apply_edit"]
@@ -2932,6 +2933,103 @@ def _battle_objective_turns(w, e: Edit) -> Outcome:
     return oc
 
 
+def _sync_objectives_in_archive(w, battle_dir: str, objective_id: int) -> int:
+    """把 archive 内层**每个快照**的 `objectives.yml` 里那条目标同步重置。
+
+    ⚠️ **必须同步**：游戏内「撤销」用快照的 `objectives.yml` **整体覆盖**
+    （`hard_set_state_on_ar_ord` 的覆盖字段含 `objectives`）
+    ⇒ 只改战斗层的话，玩家一撤销就静默回退（目标又变回失败）。
+
+    返回同步了几个快照。
+    """
+    entry_arc = "%s/archive" % battle_dir
+    raw = w.save.read_bytes(entry_arc)
+    if not raw:
+        return 0
+    import io as _io
+    import zipfile as _zipfile
+
+    from . import yamlio
+
+    replacements: dict[str, bytes] = {}
+    with _zipfile.ZipFile(_io.BytesIO(raw), "r") as inner:
+        for info in inner.infolist():
+            if not info.filename.endswith("/objectives.yml"):
+                continue
+            try:
+                data = yamlio.load(inner.read(info.filename))
+            except Exception:
+                continue
+            if not isinstance(data, list):
+                continue
+            hit = None
+            for o in data:
+                if isinstance(o, dict) and o.get("id") == objective_id:
+                    hit = o
+                    break
+            if hit is None:
+                # 快照更早、这个目标那时还没出现 ⇒ 不用管
+                continue
+            reset_fields(hit)
+            replacements[info.filename] = yamlio.dump(data)
+    if replacements:
+        w.bin_payload(entry_arc, rewrite_inner_zip(raw, replacements))
+    return len(replacements)
+
+
+def _battle_objective_reset(w, e: Edit) -> Outcome:
+    """把「占领过又丢失」的目标改回未决（`Edit.battle_objective_reset`）。
+
+    规则与依据见 `docs/回合数修改-可行性研究.md` 第二十五节：
+    只有「要求 X 回合占领并守住」的目标、占领过又丢失、且期限未过（Z<X）时才放行。
+    """
+    oc = Outcome()
+    oid = (e.params or {}).get("objective_id")
+    if not _is_int(oid):
+        oc.errors.append("目标 id 必须是整数（收到 %r）" % (oid,))
+        return oc
+    battle_dir = w.save.battle_dir()
+    if battle_dir is None:
+        oc.errors.append("当前存档没有进行中的战斗 —— 目标状态是战斗里的东西")
+        return oc
+    entry_obj = "%s/objectives.yml" % battle_dir
+    if not w.require(w.caps.can_edit_turns, "turns", entry_obj):
+        return oc
+    objs = w.table(entry_obj, [])
+    if not isinstance(objs, list):
+        oc.errors.append("%s 结构异常" % entry_obj)
+        return oc
+    target = None
+    for o in objs:
+        if isinstance(o, dict) and o.get("id") == oid:
+            target = o
+            break
+    if target is None:
+        oc.errors.append("存档里没有 id=%r 的目标" % (oid,))
+        return oc
+
+    main = w.table("%s/main.yml" % battle_dir, {})
+    turn = main.get("turn") if isinstance(main, dict) else None
+    ok, code = reset_check(target, turn)
+    if not ok:
+        oc.errors.append("目标 %s 不能重置：%s"
+                         % (oid, RESET_REASON_ZH.get(code, code)))
+        return oc
+
+    reset_fields(target)
+    w.touch(entry_obj)
+    try:
+        synced = _sync_objectives_in_archive(w, battle_dir, oid)
+    except Exception as exc:
+        oc.errors.append("同步 archive 内层快照失败：%s" % (exc,))
+        return oc
+
+    oc.summary = ("目标 %s 改回未决（重置为从未被占领）；archive 快照同步 %d 个"
+                  % (oid, synced))
+    return oc
+
+
+
 # ---------------------------------------------------------------- 分发表
 
 _HANDLERS = {
@@ -2966,6 +3064,7 @@ _HANDLERS = {
     "city_restore": _city_restore,
     "battle_total_turns": _battle_total_turns,
     "battle_objective_turns": _battle_objective_turns,
+    "battle_objective_reset": _battle_objective_reset,
 }
 
 

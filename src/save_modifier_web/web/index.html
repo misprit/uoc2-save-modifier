@@ -4030,6 +4030,44 @@ function turnsLimit(base){
   if(b===null || b===undefined) return null;
   return b + (t.extra_turns || 0);
 }
+/* 目标状态（0 未决 / 2 已失败 / 3 已占领 / 4 已最终占领） */
+function turnsStateTxt(st){
+  if(st===0) return L("未决");
+  if(st===2) return L("已失败");
+  if(st===3) return L("已占领");
+  if(st===4) return L("已最终占领");
+  return L("状态 {0}", st);
+}
+/* 不可重置的原因（按核心库给的**原因码**取文案 —— 与 `objectives.RESET_REASON_CODES` 对应） */
+function turnsResetReason(code){
+  const map = {
+    not_failed: L("这个目标没有判失败，不需要重置"),
+    primary: L("主要目标丢失后本来就能再抢，不需要重置"),
+    never_captured: L("这个目标从来没有被占领过，不需要重置"),
+    not_take_hold: L("只有「占领并守住」的目标丢了才会没救"),
+    no_hold: L("这个目标不需要坚守（丢了还能再抢）"),
+    no_deadline: L("这个目标没有期限（丢了还能再抢）"),
+    deadline_passed: L("期限已经过了，重置也来不及了"),
+  };
+  return map[code] || "";
+}
+function turnsResetKey(id){ return "obj_reset:" + id; }
+function turnsResetPending(id){
+  return PENDING.find(x=>x.kind==="battle_objective_reset"
+                          && x.key===turnsResetKey(id));
+}
+/* 「改回未决」按钮：点一下挂起，再点一下撤掉（同一个控件两种状态，不另加按钮）。 */
+function turnsToggleReset(id){
+  const o = (((VIEW&&VIEW.turns)||{}).objectives||[]).find(x=>x.id===id);
+  if(turnsResetPending(id)){
+    dropPendingKind("battle_objective_reset", turnsResetKey(id));
+    paintPending(); show("turns"); return;
+  }
+  if(!o || !o.resettable) return;
+  setPending("battle_objective_reset", turnsResetKey(id), {objective_id:id},
+             L2("目标 {0} 改回未决（重置为从未被占领）", o.name_brief||("#"+id)), 1);
+  paintPending(); show("turns");
+}
 function turnsObjectiveRow(o){
   const cn = (VIEW.turns_cn && VIEW.turns_cn[o.name_brief]) || o.name_brief || ("#" + o.id);
   const hd = (o.hold===undefined||o.hold===null) ? "—" : (o.hold>0 ? o.hold : L("无"));
@@ -4041,8 +4079,22 @@ function turnsObjectiveRow(o){
     ? `<span class="dim" title="${esc(L("终态目标改期限救不回来"))}">${esc(String(val===""?"—":val))}</span>`
     : `<input class="numin" id="turns_obj_${o.id}" type="number" value="${esc(String(val))}"`+
       ` title="${esc(L("必须大于当前回合，且不超过实际结算上限"))}">`;
+  /* 「改回未决」：只对「占领过又丢失 + 期限未过」的目标给；
+     不满足的失败目标把**原因**写出来（省得玩家猜）。 */
+  const pend = turnsResetPending(o.id);
+  let act;
+  if(o.resettable || pend){
+    act = `<button class="btn" title="${esc(L("重置后这个目标回到从未被占领的状态，需要你重新打下来"))}"`+
+          ` onclick="turnsToggleReset(${o.id})">${pend ? L("取消重置") : L("改回未决")}</button>`;
+  } else if(o.state===2){
+    const why = turnsResetReason(o.reset_code);
+    act = `<span class="dim" title="${esc(why)}">${esc(why)}</span>`;
+  } else {
+    act = "";
+  }
   return `<tr><td>${esc(String(cn))}${fin}</td><td><code>${esc(String(o.type||""))}</code></td>`+
-         `<td>${cell}</td><td>${esc(String(hd))}</td></tr>`;
+         `<td>${cell}</td><td>${esc(String(hd))}</td>`+
+         `<td>${esc(turnsStateTxt(o.state))}</td><td>${act}</td></tr>`;
 }
 function pageTurns(w){
   const t = (VIEW && VIEW.turns) || {};
@@ -4053,8 +4105,8 @@ function pageTurns(w){
     <div class="fine">{0}：<input class="numin" id="turns_total" type="number" value="{1}" title="{7}">　{2}：<b>{3}</b>　{4}：<b id="turns_limit">{5}</b></div>
     <div class="fine">{6}</div>
     <table class="tbl" style="margin-top:8px">
-      <thead><tr><th>{8}</th><th>{9}</th><th>{10}</th><th>{11}</th></tr></thead>
-      <tbody>{12}</tbody>
+      <thead><tr><th>{8}</th><th>{9}</th><th>{10}</th><th>{11}</th><th>{12}</th><th>{13}</th></tr></thead>
+      <tbody>{14}</tbody>
     </table>
   </div></div>`,
     L("总回合上限"), esc(String(t.base_num_turns===null||t.base_num_turns===undefined?"":t.base_num_turns)),
@@ -4062,7 +4114,7 @@ function pageTurns(w){
     L("实际结算上限"), esc(String(limit===null?"—":limit)),
     L("总回合上限决定战斗什么时候结束；目标的期限决定目标什么时候算达成 —— 两块可以分开改。期限填 -1 = 无期限。"),
     L("不能小于当前回合"),
-    L("目标"), L("类型"), L("期限（回合）"), L("坚守（回合）"), rows);
+    L("目标"), L("类型"), L("期限（回合）"), L("坚守（回合）"), L("状态"), L("操作"), rows);
   bindTurnsInputs();
 }
 function bindTurnsInputs(){
