@@ -840,7 +840,22 @@
   "未移动": "Not moved",
   "已移动": "Moved",
   "已移动 = 本回合不能再移动；回合开始游戏会复位": "Moved = it cannot move again this turn; the game resets it at turn start",
-  "总部 {0} 本回合是否已移动": "HQ {0}: moved this turn"
+  "总部 {0} 本回合是否已移动": "HQ {0}: moved this turn",
+  "<div class=\"panel\"><h3>回合</h3><div class=\"pbody\">\n    <div class=\"fine\">{0}：<b>{1}</b>　{2}：<b>{3}</b></div>\n    <div style=\"margin:10px 0\">\n      <label>{4}\n        <select id=\"turnsDelta\" onchange=\"turnsSet(Number(this.value))\">\n          <option value=\"0\"${cur?\"\":\" selected\"}>{5}</option>{6}\n        </select>\n      </label>\n      <button class=\"btn\" onclick=\"turnsSet(0)\">{7}</button>\n    </div>\n    <div class=\"fine\">{8}</div>\n    <table class=\"tbl\" style=\"margin-top:8px\">\n      <thead><tr><th>{9}</th><th>{10}</th><th>{11}</th><th>{12}</th></tr></thead>\n      <tbody>{13}</tbody>\n    </table>\n  </div></div>": "<div class=\"panel\"><h3>Turns</h3><div class=\"pbody\">\n    <div class=\"fine\">{0}: <b>{1}</b>　{2}: <b>{3}</b></div>\n    <div style=\"margin:10px 0\">\n      <label>{4}\n        <select id=\"turnsDelta\" onchange=\"turnsSet(Number(this.value))\">\n          <option value=\"0\"${cur?\"\":\" selected\"}>{5}</option>{6}\n        </select>\n      </label>\n      <button class=\"btn\" onclick=\"turnsSet(0)\">{7}</button>\n    </div>\n    <div class=\"fine\">{8}</div>\n    <table class=\"tbl\" style=\"margin-top:8px\">\n      <thead><tr><th>{9}</th><th>{10}</th><th>{11}</th><th>{12}</th></tr></thead>\n      <tbody>{13}</tbody>\n    </table>\n  </div></div>",
+  "<div class=\"panel\"><h3>回合</h3><div class=\"placeholder\">\n        <div class=\"big\">当前不在战斗中</div>\n        回合数是**战斗中的**东西（存档里的 <code>games/&lt;场景&gt;/main.yml</code> 与\n        <code>objectives.yml</code>）—— 不在战斗里就没有这一页的内容。</div></div>": "<div class=\"panel\"><h3>Turns</h3><div class=\"placeholder\">\n        <div class=\"big\">not in battle</div>\n        Turns are a **battle-level** thing (the save's <code>games/&lt;scenario&gt;/main.yml</code> and\n        <code>objectives.yml</code>) — there is nothing on this page outside a battle.</div></div>",
+  "不加": "don't add",
+  "加几回合": "how many turns to add",
+  "加回合": "add turns",
+  "加回合会同时延长战斗总上限与每个目标的期限；已终态的目标无法救回。": "Adding turns extends both the battle's total limit and every objective's deadline; objectives already in a final state cannot be revived.",
+  "取消这项改动": "cancel this change",
+  "坚守（回合）": "hold (turns)",
+  "已终态": "final state",
+  "当前回合": "current turn",
+  "总回合上限": "total turn limit",
+  "无": "none",
+  "无期限": "no deadline",
+  "期限（回合）": "deadline (turns)",
+  "回合": "Turns"
  },
  "errors": {
   "修复废墟城市 {arg0}：战役清单删 {arg1} 处；场景快照 {arg2} 处；同格要塞 {arg3} 处": "Restored ruined city {arg0}: {arg1} removed from the campaign list, {arg2} scenario snapshots, {arg3} same-tile forts",
@@ -1165,7 +1180,16 @@
   "备份失败，已拒绝写回存档：{arg0}": "Backup failed; the save was not written: {arg0}",
   "总部 {hq_id} 的本回合是否已移动（moved）必须是 True / False（布尔），收到 {value}": "HQ {hq_id}'s moved-this-turn flag (moved) must be True / False (boolean), got {value}",
   "总部 {hq_id} 的本回合是否已移动（moved）：{old_cn} → {new_cn}": "HQ {hq_id}'s moved-this-turn flag (moved): {old_cn} → {new_cn}",
-  "内层 ZIP 里没有这些条目：{arg0}（内层共 {arg1} 条）": "inner ZIP has no such entries: {arg0} (the inner ZIP has {arg1} entries in total)"
+  "内层 ZIP 里没有这些条目：{arg0}（内层共 {arg1} 条）": "inner ZIP has no such entries: {arg0} (the inner ZIP has {arg1} entries in total)",
+  "加回合数必须是整数（收到 {arg0}）": "the number of turns to add must be an integer (got {arg0})",
+  "一次只能加 1~{arg0} 回合（收到 {arg1}）": "only 1~{arg0} turns can be added at once (got {arg1})",
+  "当前存档没有进行中的战斗 —— 回合数是战斗里的东西": "this save has no battle in progress — turns are a battle-level thing",
+  "当前战斗加 {arg0} 回合：总上限 {arg1} → {arg2}；目标期限字段 +{arg3} 处；archive 快照 +{arg4} 个": "added {arg0} turn(s) to the current battle: total limit {arg1} → {arg2}; {arg3} objective deadline field(s) bumped; {arg4} archive snapshot(s) bumped",
+  "这些目标已经是终态（失败或已最终占领），改期限救不回来：{arg0}—— 请先在游戏里撤销/重打，或换一个存档": "these objectives are already in a final state (failed or finally captured), so extending their deadline cannot revive them: {arg0} — undo/replay in the game first, or use another save",
+  "{arg0} 内层 ZIP 处理失败：{arg1}": "{arg0}: failed to process the inner ZIP: {arg1}",
+  "{arg0} 的 base_num_turns={arg1} 异常（应为 ≥1 的整数）": "{arg0} has an invalid base_num_turns={arg1} (must be an integer >= 1)",
+  "{arg0} 结构异常": "{arg0} has an unexpected structure",
+  "这些条目不允许写入：{arg0}（只允许改根层的 {arg1}、战役名册的 {arg2}、当前战斗层的那张 main.yml、废墟快照那两张 games/<场景>/cities.yml 与 forts.yml、各场景名册与战斗层里的 hqs.yml，以及当前战斗的 objectives.yml 与 archive）": "these entries may not be written: {arg0} (only the root tables {arg1}, the campaign roster {arg2}, the current battle's main.yml, the ruin snapshots games/<scenario>/cities.yml and forts.yml, the scenario/battle hqs.yml copies, and the current battle's objectives.yml and archive are allowed)"
  },
  "values": {
   "arg1": {

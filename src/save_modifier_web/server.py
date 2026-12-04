@@ -567,6 +567,23 @@ def api_view(save_id: str) -> dict:
             for e in ("infantry", "armor")
         }
 
+        # 回合数（「+1」页）：总回合上限 + 各目标期限（只读；写入走 battle_turns）
+        try:
+            _ti = save.battle_turns_info()
+            data["turns"] = _jsonable(_ti)
+            # 目标名走 locale（`id_objective_name_brief_*`）
+            data["turns_cn"] = {
+                str(o.get("name_brief")): (((_tr.get(str(o.get("name_brief")), "")
+                                            if _tr else "")
+                                           or str(o.get("name_brief"))))
+                for o in (_ti.get("objectives") or [])
+                if isinstance(o, dict) and o.get("name_brief")
+            }
+        except Exception:
+            data["turns"] = {"editable": False, "base_num_turns": None,
+                             "turn": None, "objectives": []}
+            data["turns_cn"] = {}
+
         # 商店的**结构**（战线 → 子商店）—— ⚠️ 要**独立于条目**取（B-11）：
         #   下架全部 / 买空之后 store.yml **仍然存在**，只是列表空了
         #   ⇒ 前端要能区分「文件不存在」与「文件存在但为空」

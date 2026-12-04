@@ -855,6 +855,63 @@ class Save:
                     out.setdefault(uv, set()).add(parts[1])
         return {k: tuple(sorted(v)) for k, v in out.items()}
 
+    def battle_turns_info(self) -> dict:
+        """当前战斗的**回合信息**（只读）—— 给「+1」回合页用。
+
+        返回
+        ----
+        ```python
+        {"editable": bool,          # 能不能改（= capabilities().can_edit_turns）
+         "base_num_turns": int|None,  # 战斗总回合上限
+         "turn": int|None,            # 当前回合（**只读展示**，绝不提供写入）
+         "objectives": [              # 各目标自己的期限
+            {"id", "name_brief", "type", "turns", "hold", "state", "primary",
+             "final"}, …]}
+        ```
+        ⚠️ **`turn` 只读**：它是 archive 的索引键（`turn_%02d_phase_%02d_%s`），
+        改它必崩 —— 见 `docs/回合数修改-可行性研究.md`。
+        """
+        caps = self.capabilities()
+        out: dict[str, Any] = {
+            "editable": bool(caps.can_edit_turns),
+            "base_num_turns": None,
+            "turn": None,
+            "objectives": [],
+        }
+        d = self.battle_dir()
+        if d is None:
+            return out
+        main = self.read_yaml("%s/main.yml" % d, {})
+        if isinstance(main, dict):
+            b = main.get("base_num_turns")
+            if isinstance(b, int) and not isinstance(b, bool):
+                out["base_num_turns"] = b
+            tn = main.get("turn")
+            if isinstance(tn, int) and not isinstance(tn, bool):
+                out["turn"] = tn
+        objs = self.read_yaml("%s/objectives.yml" % d, [])
+        if isinstance(objs, list):
+            for o in objs:
+                if not isinstance(o, dict):
+                    continue
+                model = o.get("model")
+                if not isinstance(model, dict):
+                    continue
+                st = o.get("state")
+                out["objectives"].append({
+                    "id": o.get("id"),
+                    "name_brief": o.get("name_brief"),
+                    "type": model.get("type"),
+                    "turns": model.get("turns"),
+                    "hold": model.get("hold"),
+                    "state": st,
+                    "primary": bool(o.get("primary")),
+                    # 终态（2 = FAILED_FINAL / 4 = CAPTURED_FINAL）—— 改期限救不回来
+                    "final": isinstance(st, int) and not isinstance(st, bool)
+                             and st in (2, 4),
+                })
+        return out
+
     # ---- 能力位与阶段 ----
 
     def capabilities(self) -> Capabilities:

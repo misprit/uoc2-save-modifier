@@ -158,9 +158,9 @@ catalog.spec_types() / catalog.fronts() / catalog.store_defaults()
 > 但它会**整体回滚**玩家的整个存档状态 —— 用户只想撤销**刚才改的那一个数值**时，它帮不上忙。
 > 因此修改器需要自己的**单步/多步撤销栈**（§6.4）。
 
-### 0.3 本次范围（29 种编辑）
+### 0.3 本次范围（30 种编辑）
 
-核心库一共支持 **29 种编辑**（`src/save_modifier_core/edits.py::EDIT_KINDS`），
+核心库一共支持 **30 种编辑**（`src/save_modifier_core/edits.py::EDIT_KINDS`），
 **按写入目标**分组如下（`kind` 写错会直接报错，不会静默忽略）：
 
 | 组 | 写入目标 | 编辑 kind（`EDIT_KINDS`） |
@@ -175,6 +175,7 @@ catalog.spec_types() / catalog.fronts() / catalog.store_defaults()
 | 商店 | 根 `store.yml` | `store_set`、`store_remove`、`store_add` —— `store` 与 `elite_store` **两个子商店都支持**（§6.3） |
 | 战区资产 ⭐ | **战斗层** `games/<场景>/main.yml`（独立场景 `game/main.yml`） | `theater_asset`、`theater_asset_add`、`theater_asset_remove` —— **L3 例外 ①**（§6.2b） |
 | 废墟修复 ⭐ | 根 `main.yml` + **战斗层** `games/<场景>/cities.yml` 与 `forts.yml` | `city_restore` —— **L3 例外 ②**（§6.5） |
+| 加回合 ⭐ | **战斗层** `games/<场景>/main.yml` + `objectives.yml` + **回合历史** archive（内层 ZIP） | `battle_turns` —— **L3 例外 ③ + 唯一的 L4 例外**（研究见 `docs/回合数修改-可行性研究.md`） |
 
 ⚠️ **三个 L3 例外**：
 ① **战区资产**与②**作战标记**写的是**同一张文件**（当前战斗层那张 `main.yml`）：

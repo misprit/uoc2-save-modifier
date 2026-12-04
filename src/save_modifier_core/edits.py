@@ -49,6 +49,7 @@ EDIT_KINDS = (
     "theater_asset_add",   # 往当前 phase 组**加**一项战区资产（U45）
     "theater_asset_remove",  # 从当前 phase 组**删**一项战区资产（U45）
     "city_restore",       # 修复一座被摧毁的城市（废墟）—— 规范 §6.5
+    "battle_turns",       # 给当前战斗**加回合**（总上限 + 各目标期限一起加）
 )
 
 #: 商店的两个子商店（`store.yml` = `{战线: {store: [...], elite_store: [...]}}`）
@@ -427,6 +428,28 @@ class Edit:
         return Edit("city_restore",
                     {"uv": uv, "restore_forts": bool(restore_forts)})
 
+    @staticmethod
+    def battle_turns(delta: int) -> "Edit":
+        """给**当前战斗**加回合（`delta` = **1..9**）。
+
+        ⚠️ **三处必须一起改**（只改一处要么没效果、要么会被游戏内撤销改回去）：
+
+        1. `games/<场景>/main.yml` 的 `base_num_turns` —— 战斗总闸
+           （`EndTurn` 用 `turn == num_turns` 判「回合用尽」）；
+        2. `games/<场景>/objectives.yml` 里每个目标的 `model.turns` / `model.hold`
+           （**只改 > 0 的**；-1 = 无期限、0 = 不设期限，都不动）——
+           目标期限与 `base_num_turns` **完全无关**，各判各的；
+        3. `games/<场景>/archive` 内层每个 `<快照>/main.yml` 的 `base_num_turns`
+           —— 游戏内撤销会用快照覆盖它，不同步就会被改回旧值。
+
+        ⚠️ **不提供「只加总回合上限」**：那样目标期限不变，玩家只是多出空转回合，
+        拿不到任何「更快完成」的奖励（研究见 `docs/回合数修改-可行性研究.md`）。
+
+        ⚠️ **终态目标会被拒绝**：`state` 已是 `FAILED_FINAL` / `CAPTURED_FINAL`
+        的目标改期限救不回来（`set_state` 有 `FINAL_STATES` 硬闸）。
+        """
+        return Edit("battle_turns", {"delta": delta})
+
     # ---------------------------------------------------------------- 描述
 
     def describe(self) -> str:
@@ -515,4 +538,6 @@ class Edit:
         if k == "city_restore":
             uv = p.get("uv")
             return "修复废墟城市 %s" % (tuple(uv) if isinstance(uv, (list, tuple)) else uv,)
+        if k == "battle_turns":
+            return "当前战斗加 %s 回合（总上限与各目标期限一起加）" % p.get("delta")
         return k

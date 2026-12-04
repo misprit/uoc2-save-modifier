@@ -22,6 +22,7 @@ from typing import Any
 from .catalog import THEATER_ASSET_TYPES
 from .container import ORDER_LISTS, theater_group_index, theater_side_cn
 from .edits import UNSET, Edit
+from .packing import rewrite_inner_zip
 
 __all__ = ["Outcome", "apply_edit"]
 
@@ -2700,6 +2701,140 @@ def _city_restore(w, e: Edit) -> Outcome:
     return oc
 
 
+# ---------------------------------------------------------------- 加回合
+
+#: 目标 `state` 的**终态**（`objective_models.FINAL_STATES` = 2 / 4）。
+#:
+#: `STATUS_NOT_DECIDED=0` / `STATUS_FAILED=1` / `STATUS_FAILED_FINAL=2` /
+#: `STATUS_CAPTURED=3` / `STATUS_CAPTURED_FINAL=4`（字节码实证）。
+#: 终态目标**改期限救不回来** —— `ObjectiveState.set_state` 第一句就是
+#: `if self.state not in FINAL_STATES` 硬闸。
+OBJECTIVE_FINAL_STATES = (2, 4)
+
+#: 一次最多加几回合（用户 2026-12-04 拍板）。
+TURNS_DELTA_MAX = 9
+
+
+def _battle_turns(w, e: Edit) -> Outcome:
+    """给当前战斗**加回合**（`Edit.battle_turns`）。
+
+    **三处一起改**（研究见 `docs/回合数修改-可行性研究.md`）：
+    ① `games/<场景>/main.yml` 的 `base_num_turns`（战斗总闸）；
+    ② `games/<场景>/objectives.yml` 每个目标的 `model.turns` / `model.hold`
+       （**只改 > 0 的**）；
+    ③ `games/<场景>/archive` 内层每个 `<快照>/main.yml` 的 `base_num_turns`
+       （防游戏内撤销改回旧值）。
+
+    ⚠️ 目标期限与 `base_num_turns` **完全无关**（各判各的），所以必须一起改；
+    只改 ① 等于「多出空转回合」，玩家拿不到任何奖励。
+    """
+    oc = Outcome()
+    delta = (e.params or {}).get("delta")
+    if not _is_int(delta):
+        oc.errors.append("加回合数必须是整数（收到 %r）" % (delta,))
+        return oc
+    if not (1 <= delta <= TURNS_DELTA_MAX):
+        oc.errors.append("一次只能加 1~%d 回合（收到 %d）" % (TURNS_DELTA_MAX, delta))
+        return oc
+
+    battle_dir = w.save.battle_dir()
+    if battle_dir is None:
+        oc.errors.append("当前存档没有进行中的战斗 —— 回合数是战斗里的东西")
+        return oc
+
+    entry_main = "%s/main.yml" % battle_dir
+    if not w.require(w.caps.can_edit_turns, "turns", entry_main):
+        return oc
+
+    # ---- ① 战斗总闸 ----
+    data = w.table(entry_main, {})
+    if not isinstance(data, dict):
+        oc.errors.append("%s 结构异常" % entry_main)
+        return oc
+    base = data.get("base_num_turns")
+    if not _is_int(base) or base < 1:
+        oc.errors.append("%s 的 base_num_turns=%r 异常（应为 ≥1 的整数）"
+                         % (entry_main, base))
+        return oc
+    data["base_num_turns"] = base + delta
+    w.touch(entry_main)
+
+    # ---- ② 各目标期限 ----
+    entry_obj = "%s/objectives.yml" % battle_dir
+    bumped = 0
+    if w.save.has(entry_obj):
+        objs = w.table(entry_obj, [])
+        if not isinstance(objs, list):
+            oc.errors.append("%s 结构异常" % entry_obj)
+            return oc
+        finals = []
+        for o in objs:
+            if not isinstance(o, dict):
+                continue
+            st = o.get("state")
+            model = o.get("model")
+            if not isinstance(model, dict):
+                continue
+            turns = model.get("turns")
+            if _is_int(st) and st in OBJECTIVE_FINAL_STATES \
+                    and _is_int(turns) and turns > 0:
+                finals.append(o.get("id"))
+        if finals:
+            oc.errors.append(
+                "这些目标已经是终态（失败或已最终占领），改期限救不回来：%s"
+                "—— 请先在游戏里撤销/重打，或换一个存档"
+                % "、".join(str(x) for x in finals))
+            return oc
+        for o in objs:
+            if not isinstance(o, dict):
+                continue
+            model = o.get("model")
+            if not isinstance(model, dict):
+                continue
+            for key in ("turns", "hold"):
+                v = model.get(key)
+                if _is_int(v) and v > 0:
+                    model[key] = v + delta
+                    bumped += 1
+        if bumped:
+            w.touch(entry_obj)
+
+    # ---- ③ archive 内层快照（防撤销改回旧值） ----
+    entry_arc = "%s/archive" % battle_dir
+    raw = w.save.read_bytes(entry_arc)
+    snapped = 0
+    if raw:
+        try:
+            import io as _io
+            import zipfile as _zipfile
+            replacements: dict[str, bytes] = {}
+            with _zipfile.ZipFile(_io.BytesIO(raw), "r") as inner:
+                for info in inner.infolist():
+                    if not info.filename.endswith("/main.yml"):
+                        continue
+                    text = inner.read(info.filename).decode("utf-8")
+                    m = re.search(r"(?m)^base_num_turns: (\d+)$", text)
+                    if not m:
+                        continue
+                    old = int(m.group(1))
+                    new_text, cnt = re.subn(
+                        r"(?m)^base_num_turns: \d+$",
+                        "base_num_turns: %d" % (old + delta), text)
+                    if cnt == 1:
+                        replacements[info.filename] = new_text.encode("utf-8")
+                        snapped += 1
+            if replacements:
+                w.bin_payload(entry_arc, rewrite_inner_zip(raw, replacements))
+        except Exception as exc:
+            oc.errors.append("%s 内层 ZIP 处理失败：%s" % (entry_arc, exc))
+            return oc
+
+    oc.summary = ("当前战斗加 %d 回合：总上限 %d → %d；"
+                  "目标期限字段 +%d 处；archive 快照 +%d 个"
+                  % (delta, base, base + delta, bumped, snapped))
+    return oc
+
+
 # ---------------------------------------------------------------- 分发表
 
 _HANDLERS = {
@@ -2732,6 +2867,7 @@ _HANDLERS = {
     "theater_asset_add": _theater_asset_add,
     "theater_asset_remove": _theater_asset_remove,
     "city_restore": _city_restore,
+    "battle_turns": _battle_turns,
 }
 
 

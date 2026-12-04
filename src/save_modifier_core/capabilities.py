@@ -94,6 +94,17 @@ class Capabilities:
         return self.in_battle
 
     @property
+    def can_edit_turns(self) -> bool:
+        """回合数（总回合上限 + 各目标期限）—— 只在**当前进行中的战斗**里可用。
+
+        与战区资产同一个门禁：回合数是**战斗层**的东西
+        （`games/<场景>/main.yml` 的 `base_num_turns`、
+        `games/<场景>/objectives.yml` 的 `model.turns` / `model.hold`、
+        `games/<场景>/archive` 内层各快照的 `base_num_turns`）。
+        """
+        return self.in_battle
+
+    @property
     def can_undo_in_game(self) -> bool:
         """游戏内有没有回退点（「重置会议」/「重打上一场」）。"""
         return self.cp_conference or self.cp_game
@@ -110,5 +121,6 @@ class Capabilities:
             "shelf": "当前不在会议界面，没有卡牌商店货架",
             "restore_hand": "该存档没有会议检查点，无法恢复牌局",
             "theater_assets": "当前不在战斗中，战区资产由场景在开打时计算",
+            "turns": "当前不在战斗中，回合数是战斗里的东西",
         }
         return reasons.get(feature, "该存档不支持此功能")

@@ -12,9 +12,12 @@
 提交成功后，**把本次改动压进撤销栈**（§6.4.2）——
 不压栈的提交等于"改了就撤不回来"，那是产品的底线。
 
-⚠️ **只写 L1**（根目录的 5 个 YAML），加上**唯一的 L3 例外**：
-当前进行中战斗的 `theater_assets`（§7.2 W8）。
-检查点（L2）、回合历史（L4）、战役文档（L5）**一律不碰**。
+⚠️ **只写 L1**（根目录的 5 个 YAML），加上**三个 L3 例外**：
+当前进行中战斗的 `theater_assets`（§7.2 W8）、`unit_orders`（三个 id 列表）、
+`city_restore`（废墟那两张）；以及**唯一的 L4 例外**：加回合要同步改
+`games/<场景>/archive` 内层各快照的 `base_num_turns`（否则游戏内撤销会把它
+改回旧值 —— 用户 2026-12-04 批准）。
+检查点（L2）、战役文档（L5）**一律不碰**。
 """
 
 from __future__ import annotations
@@ -86,6 +89,8 @@ def commit(plan: Plan) -> CommitResult:
 
     # 1~4) 备份 → 临时文件 → 校验 → 原子替换（共享写回管线）
     overlay = {entry: text.encode("utf-8") for entry, text in plan._payload.items()}
+    # 二进制条目（`games/<场景>/archive`）原样带过去
+    overlay.update(plan._payload_bytes)
     out: WriteOutcome = write_overlay(save_path, overlay)
     res.report = out.report
     res.backup = out.backup
@@ -99,7 +104,7 @@ def commit(plan: Plan) -> CommitResult:
         entries={
             entry: (plan._before_raw.get(entry, b""),
                     sha256_bytes(overlay[entry]))
-            for entry in plan._payload
+            for entry in overlay
         },
         summary=_undo_summary(plan),
     )
@@ -111,7 +116,7 @@ def commit(plan: Plan) -> CommitResult:
 
 def _stale_entries(save_path: Path, plan: Plan) -> list[str]:
     """哪些条目在"规划之后"被改动了（存档被别人动过）。"""
-    names = list(plan._payload.keys())
+    names = list(plan._payload.keys()) + list(plan._payload_bytes.keys())
     cur = read_entries(save_path, names)
     stale: list[str] = []
     for entry in names:

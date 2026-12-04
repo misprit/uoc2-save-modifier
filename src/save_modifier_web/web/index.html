@@ -1057,6 +1057,7 @@ table.fptab .numin{width:72px;font-size:22px;padding:5px 9px}
       <div class="nav" data-p="cards"><span class="ic">CD</span>卡牌<span class="ct" id="ctCards"></span></div>
       <div class="nav" data-p="store"><span class="ic">ST</span>商店<span class="ct" id="ctStore"></span></div>
       <div class="nav" data-p="theater"><span class="ic">TA</span>战区资产<span class="why" id="whyTheater"></span></div>
+      <div class="nav" data-p="turns"><span class="ic">+1</span>回合<span class="why" id="whyTurns"></span></div>
       <div class="nav" data-p="campaign"><span class="ic">CP</span>战役</div>
       <div class="sep"></div>
       <div class="undo" id="railUndo">撤销栈 <b>0</b> 条</div>
@@ -1346,6 +1347,14 @@ function paintRail(){
     const ok = theaterEditable();
     nav.classList.toggle("dis", !ok);
     why.textContent = ok ? "" : L("不在战斗中");
+  }
+  /* 回合：不在战斗中 ⇒ 禁用 + 写明原因（与战区资产同一套门禁） */
+  const navT = document.querySelector('.rail .nav[data-p="turns"]');
+  const whyT = document.getElementById("whyTurns");
+  if(navT && whyT){
+    const okT = turnsEditable();
+    navT.classList.toggle("dis", !okT);
+    whyT.textContent = okT ? "" : L("不在战斗中");
   }
   const ru = document.getElementById("railUndo");
   if(ru){
@@ -3997,6 +4006,65 @@ function setLevel(lv){
   queueEdit("level", "level", {value:lv}, base, lv, L("难度"));
   show("overview");
 }
+/* ---------- 回合（「+1」页） ----------
+   ⚠️ 这一页**只送意图**：选「加几回合（1..9）」→ 挂一条 `battle_turns` 待应用。
+   三处一起改（总上限 / 各目标期限 / archive 内层快照）、终态目标拒绝、
+   1..9 校验 —— **全在核心库**（handlers._battle_turns），前端不重复实现。 */
+function turnsEditable(){
+  const t = VIEW && VIEW.turns;
+  return !!(t && t.editable);
+}
+function turnsCur(){
+  const p = PENDING.find(x => x.kind==="battle_turns" && x.key==="turns");
+  return p ? (p.params && p.params.delta) : 0;
+}
+function turnsSet(delta){
+  if(delta === turnsCur()) return;
+  if(!delta){ dropPendingKind("battle_turns", "turns"); }
+  else setPending("battle_turns", "turns", {delta:delta},
+                  L("加回合") + " " + delta, delta);
+  paintPending();
+  show("turns");
+}
+function turnsObjectiveRow(o){
+  const cn = (VIEW.turns_cn && VIEW.turns_cn[o.name_brief]) || o.name_brief || ("#" + o.id);
+  const dl = (o.turns===undefined||o.turns===null) ? "—" : (o.turns>0 ? o.turns : L("无期限"));
+  const hd = (o.hold===undefined||o.hold===null) ? "—" : (o.hold>0 ? o.hold : L("无"));
+  const fin = o.final ? (' <span class="badge">'+L("已终态")+'</span>') : "";
+  return `<tr><td>${esc(String(cn))}${fin}</td><td><code>${esc(String(o.type||""))}</code></td>`+
+         `<td>${esc(String(dl))}</td><td>${esc(String(hd))}</td></tr>`;
+}
+function pageTurns(w){
+  const t = (VIEW && VIEW.turns) || {};
+  const base = t.base_num_turns;
+  const cur = turnsCur();
+  const objs = t.objectives || [];
+  const rows = objs.map(turnsObjectiveRow).join("");
+  const opts = [1,2,3,4,5,6,7,8,9].map(n =>
+    `<option value="${n}"${n===cur?" selected":""}>${n}</option>`).join("");
+  w.innerHTML = L2(`<div class="panel"><h3>回合</h3><div class="pbody">
+    <div class="fine">{0}：<b>{1}</b>　{2}：<b>{3}</b></div>
+    <div style="margin:10px 0">
+      <label>{4}
+        <select id="turnsDelta" onchange="turnsSet(Number(this.value))">
+          <option value="0"${cur?"":" selected"}>{5}</option>{6}
+        </select>
+      </label>
+      <button class="btn" onclick="turnsSet(0)">{7}</button>
+    </div>
+    <div class="fine">{8}</div>
+    <table class="tbl" style="margin-top:8px">
+      <thead><tr><th>{9}</th><th>{10}</th><th>{11}</th><th>{12}</th></tr></thead>
+      <tbody>{13}</tbody>
+    </table>
+  </div></div>`,
+    L("总回合上限"), esc(String(base===null||base===undefined?"—":base)),
+    L("当前回合"), esc(String(t.turn===null||t.turn===undefined?"—":t.turn)),
+    L("加几回合"), L("不加"), opts, L("取消这项改动"),
+    L("加回合会同时延长战斗总上限与每个目标的期限；已终态的目标无法救回。"),
+    L("目标"), L("类型"), L("期限（回合）"), L("坚守（回合）"), rows);
+}
+
 function pageTheater(w){
   const uni = (VIEW&&VIEW.theater_universe)||[];
   const meta = (VIEW&&VIEW.theater_meta)||{};
@@ -6146,6 +6214,16 @@ function renderPage(p){
       return;
     }
     pageTheater(w); return;
+  }
+  if(p==="turns"){
+    if(!turnsEditable()){
+      w.innerHTML = L(`<div class="panel"><h3>回合</h3><div class="placeholder">
+        <div class="big">当前不在战斗中</div>
+        回合数是**战斗中的**东西（存档里的 <code>games/&lt;场景&gt;/main.yml</code> 与
+        <code>objectives.yml</code>）—— 不在战斗里就没有这一页的内容。</div></div>`);
+      return;
+    }
+    pageTurns(w); return;
   }
   if(p==="campaign"){ pageCampaign(w); return; }
   w.innerHTML = L2(`<div class="panel"><h3>{0}</h3>

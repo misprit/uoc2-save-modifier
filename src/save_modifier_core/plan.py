@@ -72,6 +72,8 @@ class Plan:
     _payload: dict[str, str] = field(default_factory=dict, repr=False)
     #: 内部：entry -> **改前的原始字节**（撤销栈用；提交时还要拿它校验存档没被改动过）
     _before_raw: dict[str, bytes] = field(default_factory=dict, repr=False)
+    #: 内部：entry -> **二进制**新内容（`games/<场景>/archive` 这类非 YAML 条目）
+    _payload_bytes: dict[str, bytes] = field(default_factory=dict, repr=False)
 
     @property
     def ok(self) -> bool:
@@ -114,6 +116,12 @@ class Work:
         #: **解析失败**的条目（`YAML 解析失败`）——
         #: 这一批**不许写盘**（见 `table()`）。
         self.parse_errors: list[str] = []
+        #: **二进制条目**的新内容（entry -> bytes）。
+        #: 只有 `games/<场景>/archive`（二层 ZIP）用得上 —— 它不是 YAML，
+        #: 走不了 `table()` / `yamlio.dump` 那条路。
+        self._bin_payloads: dict[str, bytes] = {}
+        #: 二进制条目的**改前原始字节**（撤销栈与 stale 校验用）
+        self._bin_raws: dict[str, bytes] = {}
 
     # ---- 条目读写 ----
 
@@ -150,6 +158,11 @@ class Work:
     def touch(self, entry: str) -> None:
         """标记该条目被改动（提交时会重新序列化它）。"""
         self.touched.add(entry)
+
+    def bin_payload(self, entry: str, data: bytes) -> None:
+        """登记一个**二进制条目**的新内容（改前字节从存档取）。"""
+        self._bin_payloads[entry] = data
+        self._bin_raws[entry] = self.save.read_bytes(entry) or b""
 
     # ---- 能力位 ----
 
@@ -188,6 +201,11 @@ RUIN_SNAPSHOT_RE = re.compile(r"^games/[^/]+/(?:cities|forts)\.yml$")
 #: **战斗层**那份 `hqs.yml`（`games/<场景>/hqs.yml`）—— 属于 L3。
 BATTLE_HQ_ROSTER_RE = re.compile(r"^games/[^/]+/hqs\.yml$")
 
+#: **回合数**要写的那两张（L3 例外 ③，用户 2026-12-04 批准）——
+#: `objectives.yml`（各目标期限）与 `archive`（内层快照，防撤销回退）。
+#: ⚠️ **只放行当前战斗目录下的**（见 `writable_entries`）。
+TURNS_WRITABLE_RE = re.compile(r"^(?:games/[^/]+|game)/(?:objectives\.yml|archive)$")
+
 
 def _layer_of(entry: str) -> str:
     """条目属于哪一层。
@@ -202,6 +220,10 @@ def _layer_of(entry: str) -> str:
     if (_BATTLE_MAIN_RE.match(entry) or RUIN_SNAPSHOT_RE.match(entry)
             or BATTLE_HQ_ROSTER_RE.match(entry)):
         return "L3"
+    if entry.endswith("/archive"):
+        # **回合历史（L4）** —— 唯一的 L4 例外：加回合要同步改内层快照，
+        # 否则游戏内撤销会把回合上限改回旧值（用户 2026-12-04 批准）。
+        return "L4"
     return "L1"
 
 
@@ -232,6 +254,11 @@ def writable_entries(save) -> set:
         battle_dir = None
     if battle_dir:
         out.add("%s/main.yml" % battle_dir)
+        # 回合数（L3 例外 ③ + 唯一的 L4 例外）—— **只放行当前战斗目录下的**
+        for extra in ("objectives.yml", "archive"):
+            name = "%s/%s" % (battle_dir, extra)
+            if save.has(name):
+                out.add(name)
     # 废墟快照（U184）：只放行存档里**真实存在**的那几份
     try:
         for name in save.list_names():
@@ -358,6 +385,22 @@ def plan_edit(save, edits: Iterable[Edit], catalog=None) -> Plan:
         plan._payload[entry] = after
         plan._before_raw[entry] = w._raws.get(entry, b"")
 
+    # **二进制条目**（`games/<场景>/archive`）—— 不走 YAML 那条路
+    for entry, data in sorted(w._bin_payloads.items()):
+        before_raw = w._bin_raws.get(entry, b"")
+        if before_raw == data:
+            continue
+        plan.changes.append(FileChange(
+            entry=entry,
+            layer=_layer_of(entry),
+            before="（二进制条目：%d 字节）" % len(before_raw),
+            after="（二进制条目：%d 字节）" % len(data),
+            diff="（二进制条目，不生成文本 diff）",
+            notes=["内层 ZIP 已按原顺序与元数据重建，只换 <快照>/main.yml"],
+        ))
+        plan._payload_bytes[entry] = data
+        plan._before_raw[entry] = before_raw
+
     # **写盘白名单** —— 只允许改根层那五张表 + 当前战斗层那张 main.yml
     allowed = writable_entries(save)
     illegal = sorted({c.entry for c in plan.changes if c.entry not in allowed})
@@ -365,8 +408,8 @@ def plan_edit(save, edits: Iterable[Edit], catalog=None) -> Plan:
         plan.errors.append(
             "这些条目不允许写入：%s（只允许改根层的 %s、战役名册的 %s、"
             "当前战斗层的那张 main.yml、废墟快照那两张 "
-            "games/<场景>/cities.yml 与 forts.yml，以及各场景名册与战斗层里的 "
-            "hqs.yml）"
+            "games/<场景>/cities.yml 与 forts.yml、各场景名册与战斗层里的 "
+            "hqs.yml，以及当前战斗的 objectives.yml 与 archive）"
             % ("、".join(illegal), "、".join(ROOT_WRITABLE),
                "、".join(ROSTER_WRITABLE)))
 
@@ -374,6 +417,7 @@ def plan_edit(save, edits: Iterable[Edit], catalog=None) -> Plan:
     if plan.errors:
         plan.changes.clear()
         plan._payload.clear()
+        plan._payload_bytes.clear()
         plan._before_raw.clear()
     return plan
 
