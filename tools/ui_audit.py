@@ -355,6 +355,50 @@ WALK = r"""
     await step('战区资产页-加一项', async()=>{
       const c=(VIEW.theater_candidates||[])[0]; if(c) openTheaterAddModal(c.asset);
       await sleep(500); closeModal(); await sleep(200); });
+    /* ---------- 回合页（两块独立编辑） ----------
+       这一页以前**从未在真浏览器里走过** => 这里真点两处：
+       ① 总回合上限输入框 —— 改了要进待应用，「实际结算上限」要跟着变，
+          **改回原值要能把待应用撤掉**；
+       ② 某个目标的期限输入框 —— 同上。 */
+    await step('回合页-渲染', async()=>{ PAGE='turns'; show('turns'); await sleep(1000); });
+    await step('回合页-改总回合上限', async()=>{
+      const t=(VIEW.turns||{});
+      if(!t.editable) return;               /* 不在战斗里 => 这一页没内容，跳过 */
+      const el=document.getElementById('turns_total');
+      if(!el) throw new Error('回合页没有总回合上限输入框');
+      const before=String(el.value);
+      const next=String(Number(before)+1);
+      el.value=next; el.dispatchEvent(new Event('change',{bubbles:true})); await sleep(600);
+      const p=(PENDING||[]).find(x=>x.kind==='battle_total_turns');
+      if(!p) throw new Error('改总回合上限没进待应用');
+      if(Number(p.params.total)!==Number(next)) throw new Error('待应用里的总回合值不对：'+p.params.total);
+      const lim=document.getElementById('turns_limit');
+      if(!lim) throw new Error('没有「实际结算上限」显示');
+      const exp=Number(next)+(t.extra_turns||0);
+      if(Number(lim.textContent)!==exp)
+        throw new Error('「实际结算上限」没跟着变（'+lim.textContent+' != '+exp+'）');
+      el.value=before; el.dispatchEvent(new Event('change',{bubbles:true})); await sleep(600);
+      if((PENDING||[]).find(x=>x.kind==='battle_total_turns'))
+        throw new Error('改回原值后待应用没撤掉');
+    });
+    await step('回合页-改目标期限', async()=>{
+      const t=(VIEW.turns||{});
+      if(!t.editable) return;
+      const objs=t.objectives||[];
+      const o=objs.find(x=>!x.final && x.turns!==null && x.turns!==undefined);
+      if(!o) throw new Error('回合页没有可改的目标');
+      const el=document.getElementById('turns_obj_'+o.id);
+      if(!el) throw new Error('目标 '+o.id+' 没有期限输入框');
+      const before=String(el.value);
+      const next=String(Number(before)+1);
+      el.value=next; el.dispatchEvent(new Event('change',{bubbles:true})); await sleep(600);
+      const p=(PENDING||[]).find(x=>x.kind==='battle_objective_turns' && x.key==='turns:obj:'+o.id);
+      if(!p) throw new Error('改目标期限没进待应用');
+      if(Number(p.params.turns)!==Number(next)) throw new Error('待应用里的期限值不对：'+p.params.turns);
+      el.value=before; el.dispatchEvent(new Event('change',{bubbles:true})); await sleep(600);
+      if((PENDING||[]).find(x=>x.kind==='battle_objective_turns' && x.key==='turns:obj:'+o.id))
+        throw new Error('改回原值后待应用没撤掉');
+    });
     await step('战役页-渲染', async()=>{ PAGE='campaign'; show('campaign'); await sleep(1200); });
     /* ⚠️ **U188 回归**：废墟块必须在**路线图下面**（用户 2026-11-25：
        「目前修改废墟功能埋在战役最低下，太难发现了」⇒ 挪到战役第二行）。
@@ -494,7 +538,9 @@ def main() -> int:
     except Exception as exc:
         print("   造备份失败（不致命，继续走查）：", exc)
 
-    log = cdp_eval(ws, WALK)
+    # ⚠️ **走查脚本比单步评测慢得多**（几十步 × 每步 sleep + 重渲染）
+    # ⇒ 120s 的默认上限不够，整段会**一步结果都拿不到**（只回一个 timeout）。
+    log = cdp_eval(ws, WALK, timeout=600)
     print("=== 走查步骤 ===")
     if isinstance(log, dict):
         print("  脚本整体失败：", json.dumps(log, ensure_ascii=False)[:400])

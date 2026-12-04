@@ -1057,7 +1057,7 @@ table.fptab .numin{width:72px;font-size:22px;padding:5px 9px}
       <div class="nav" data-p="cards"><span class="ic">CD</span>卡牌<span class="ct" id="ctCards"></span></div>
       <div class="nav" data-p="store"><span class="ic">ST</span>商店<span class="ct" id="ctStore"></span></div>
       <div class="nav" data-p="theater"><span class="ic">TA</span>战区资产<span class="why" id="whyTheater"></span></div>
-      <div class="nav" data-p="turns"><span class="ic">+1</span>回合<span class="why" id="whyTurns"></span></div>
+      <div class="nav" data-p="turns"><span class="ic">TN</span>回合<span class="why" id="whyTurns"></span></div>
       <div class="nav" data-p="campaign"><span class="ic">CP</span>战役</div>
       <div class="sep"></div>
       <div class="undo" id="railUndo">撤销栈 <b>0</b> 条</div>
@@ -4006,63 +4006,98 @@ function setLevel(lv){
   queueEdit("level", "level", {value:lv}, base, lv, L("难度"));
   show("overview");
 }
-/* ---------- 回合（「+1」页） ----------
-   ⚠️ 这一页**只送意图**：选「加几回合（1..9）」→ 挂一条 `battle_turns` 待应用。
-   三处一起改（总上限 / 各目标期限 / archive 内层快照）、终态目标拒绝、
-   1..9 校验 —— **全在核心库**（handlers._battle_turns），前端不重复实现。 */
+/* ---------- 回合页（两块独立编辑） ----------
+   ① **总回合上限**（kind `battle_total_turns`）—— 一个绝对值输入框；
+   ② **各目标的期限**（kind `battle_objective_turns`）—— 每个目标一个输入框。
+   两块**互不依赖**（游戏里各判各的：总闸管「战斗什么时候结束」，
+   期限管「目标什么时候算达成」）⇒ 校验全在核心库
+   （`handlers._battle_total_turns` / `handlers._battle_objective_turns`），
+   前端只负责**所见即所得**：改了值，界面上立刻就是那个值。 */
 function turnsEditable(){
   const t = VIEW && VIEW.turns;
   return !!(t && t.editable);
 }
-function turnsCur(){
-  const p = PENDING.find(x => x.kind==="battle_turns" && x.key==="turns");
-  return p ? (p.params && p.params.delta) : 0;
+/* 待应用里的「总回合上限」；没挂起 = 存档原值。 */
+function turnsTotalCur(){
+  const t = (VIEW && VIEW.turns) || {};
+  return pendingVal("battle_total_turns", "turns:total", t.base_num_turns);
 }
-function turnsSet(delta){
-  if(delta === turnsCur()) return;
-  if(!delta){ dropPendingKind("battle_turns", "turns"); }
-  else setPending("battle_turns", "turns", {delta:delta},
-                  L("加回合") + " " + delta, delta);
-  paintPending();
-  show("turns");
+/* **实际结算上限** = 总回合上限 + 难度加成（游戏 `num_turns` 的口径：
+   `base_num_turns + extra_turns_on_scenario_length[难度]`）。 */
+function turnsLimit(base){
+  const t = (VIEW && VIEW.turns) || {};
+  const b = (base===undefined || base===null) ? t.base_num_turns : base;
+  if(b===null || b===undefined) return null;
+  return b + (t.extra_turns || 0);
 }
 function turnsObjectiveRow(o){
   const cn = (VIEW.turns_cn && VIEW.turns_cn[o.name_brief]) || o.name_brief || ("#" + o.id);
-  const dl = (o.turns===undefined||o.turns===null) ? "—" : (o.turns>0 ? o.turns : L("无期限"));
   const hd = (o.hold===undefined||o.hold===null) ? "—" : (o.hold>0 ? o.hold : L("无"));
   const fin = o.final ? (' <span class="badge">'+L("已终态")+'</span>') : "";
+  const val = (o.turns===undefined||o.turns===null) ? "" : o.turns;
+  /* ⚠️ 终态目标的期限**改不回来**（游戏里 `set_state` 有终态硬闸）
+     ⇒ 不给输入框，只显示原值 + 提示。 */
+  const cell = o.final
+    ? `<span class="dim" title="${esc(L("终态目标改期限救不回来"))}">${esc(String(val===""?"—":val))}</span>`
+    : `<input class="numin" id="turns_obj_${o.id}" type="number" value="${esc(String(val))}"`+
+      ` title="${esc(L("必须大于当前回合，且不超过实际结算上限"))}">`;
   return `<tr><td>${esc(String(cn))}${fin}</td><td><code>${esc(String(o.type||""))}</code></td>`+
-         `<td>${esc(String(dl))}</td><td>${esc(String(hd))}</td></tr>`;
+         `<td>${cell}</td><td>${esc(String(hd))}</td></tr>`;
 }
 function pageTurns(w){
   const t = (VIEW && VIEW.turns) || {};
-  const base = t.base_num_turns;
-  const cur = turnsCur();
   const objs = t.objectives || [];
   const rows = objs.map(turnsObjectiveRow).join("");
-  const opts = [1,2,3,4,5,6,7,8,9].map(n =>
-    `<option value="${n}"${n===cur?" selected":""}>${n}</option>`).join("");
+  const limit = turnsLimit();
   w.innerHTML = L2(`<div class="panel"><h3>回合</h3><div class="pbody">
-    <div class="fine">{0}：<b>{1}</b>　{2}：<b>{3}</b></div>
-    <div style="margin:10px 0">
-      <label>{4}
-        <select id="turnsDelta" onchange="turnsSet(Number(this.value))">
-          <option value="0"${cur?"":" selected"}>{5}</option>{6}
-        </select>
-      </label>
-      <button class="btn" onclick="turnsSet(0)">{7}</button>
-    </div>
-    <div class="fine">{8}</div>
+    <div class="fine">{0}：<input class="numin" id="turns_total" type="number" value="{1}" title="{7}">　{2}：<b>{3}</b>　{4}：<b id="turns_limit">{5}</b></div>
+    <div class="fine">{6}</div>
     <table class="tbl" style="margin-top:8px">
-      <thead><tr><th>{9}</th><th>{10}</th><th>{11}</th><th>{12}</th></tr></thead>
-      <tbody>{13}</tbody>
+      <thead><tr><th>{8}</th><th>{9}</th><th>{10}</th><th>{11}</th></tr></thead>
+      <tbody>{12}</tbody>
     </table>
   </div></div>`,
-    L("总回合上限"), esc(String(base===null||base===undefined?"—":base)),
+    L("总回合上限"), esc(String(t.base_num_turns===null||t.base_num_turns===undefined?"":t.base_num_turns)),
     L("当前回合"), esc(String(t.turn===null||t.turn===undefined?"—":t.turn)),
-    L("加几回合"), L("不加"), opts, L("取消这项改动"),
-    L("加回合会同时延长战斗总上限与每个目标的期限；已终态的目标无法救回。"),
+    L("实际结算上限"), esc(String(limit===null?"—":limit)),
+    L("总回合上限决定战斗什么时候结束；目标的期限决定目标什么时候算达成 —— 两块可以分开改。期限填 -1 = 无期限。"),
+    L("不能小于当前回合"),
     L("目标"), L("类型"), L("期限（回合）"), L("坚守（回合）"), rows);
+  bindTurnsInputs();
+}
+function bindTurnsInputs(){
+  const t = (VIEW && VIEW.turns) || {};
+  const base = t.base_num_turns;
+  const el = document.getElementById("turns_total");
+  if(el && base!==null && base!==undefined){
+    bindNumIn(el, {base: base, cur: turnsTotalCur(), min:1, max:null, wheel:true,
+      kind:"battle_total_turns", key:"turns:total",
+      params:{total: base},
+      onChange(v){
+        queueEdit("battle_total_turns", "turns:total", {total:v}, base, v,
+                  L2("总回合上限 {0} → {1}", base, v));
+        /* ⚠️ **局部更新**，不重绘整页 —— 重绘会把正在输入的框删掉 ⇒ 焦点丢失。
+           「实际结算上限」跟着变 ⇒ 所见即所得。 */
+        const lim = document.getElementById("turns_limit");
+        if(lim) lim.textContent = String(turnsLimit(v));
+      }});
+  }
+  (t.objectives||[]).forEach(o=>{
+    if(o.final) return;                 /* 终态目标改期限救不回来 */
+    const oel = document.getElementById("turns_obj_"+o.id);
+    if(!oel) return;
+    const obase = (o.turns===undefined||o.turns===null) ? -1 : o.turns;
+    bindNumIn(oel, {base: obase,
+      cur: pendingVal("battle_objective_turns", "turns:obj:"+o.id, obase),
+      min:-1, max:null, wheel:true,
+      kind:"battle_objective_turns", key:"turns:obj:"+o.id,
+      params:{objective_id:o.id, turns:obase},
+      onChange(v){
+        queueEdit("battle_objective_turns", "turns:obj:"+o.id,
+                  {objective_id:o.id, turns:v}, obase, v,
+                  L2("目标 {0} 的期限 {1} → {2}", o.name_brief||("#"+o.id), obase, v));
+      }});
+  });
 }
 
 function pageTheater(w){

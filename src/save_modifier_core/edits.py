@@ -49,7 +49,8 @@ EDIT_KINDS = (
     "theater_asset_add",   # 往当前 phase 组**加**一项战区资产（U45）
     "theater_asset_remove",  # 从当前 phase 组**删**一项战区资产（U45）
     "city_restore",       # 修复一座被摧毁的城市（废墟）—— 规范 §6.5
-    "battle_turns",       # 给当前战斗**加回合**（总上限 + 各目标期限一起加）
+    "battle_total_turns",  # 战斗总回合上限（战斗层 main.yml + archive 快照）
+    "battle_objective_turns",  # 某个目标的期限（战斗层 objectives.yml）
 )
 
 #: 商店的两个子商店（`store.yml` = `{战线: {store: [...], elite_store: [...]}}`）
@@ -429,26 +430,37 @@ class Edit:
                     {"uv": uv, "restore_forts": bool(restore_forts)})
 
     @staticmethod
-    def battle_turns(delta: int) -> "Edit":
-        """给**当前战斗**加回合（`delta` = **1..9**）。
+    def battle_total_turns(total: int) -> "Edit":
+        """把**当前战斗的总回合上限**改成绝对值 `total`。
 
-        ⚠️ **三处必须一起改**（只改一处要么没效果、要么会被游戏内撤销改回去）：
+        写两处：
 
         1. `games/<场景>/main.yml` 的 `base_num_turns` —— 战斗总闸
            （`EndTurn` 用 `turn == num_turns` 判「回合用尽」）；
-        2. `games/<场景>/objectives.yml` 里每个目标的 `model.turns` / `model.hold`
-           （**只改 > 0 的**；-1 = 无期限、0 = 不设期限，都不动）——
-           目标期限与 `base_num_turns` **完全无关**，各判各的；
-        3. `games/<场景>/archive` 内层每个 `<快照>/main.yml` 的 `base_num_turns`
+        2. `games/<场景>/archive` 内层每个 `<快照>/main.yml` 的 `base_num_turns`
            —— 游戏内撤销会用快照覆盖它，不同步就会被改回旧值。
 
-        ⚠️ **不提供「只加总回合上限」**：那样目标期限不变，玩家只是多出空转回合，
-        拿不到任何「更快完成」的奖励（研究见 `docs/回合数修改-可行性研究.md`）。
+        ⚠️ **实际结算上限 = `base_num_turns` + 难度加成**（`Game.num_turns`
+        是 @property，每次结算都重算）⇒ 改这个值，实际结算上限同步平移。
 
-        ⚠️ **终态目标会被拒绝**：`state` 已是 `FAILED_FINAL` / `CAPTURED_FINAL`
-        的目标改期限救不回来（`set_state` 有 `FINAL_STATES` 硬闸）。
+        ⚠️ 总回合上限与**各目标的期限各判各的**（游戏里没有交叉校验）——
+        目标期限要不要一起改，由玩家自己决定。
         """
-        return Edit("battle_turns", {"delta": delta})
+        return Edit("battle_total_turns", {"total": total})
+
+    @staticmethod
+    def battle_objective_turns(objective_id: int, turns: int) -> "Edit":
+        """把**当前战斗里某个目标的期限**改成绝对值 `turns`。
+
+        写 `games/<场景>/objectives.yml` 里该目标的 `model.turns`
+        （`-1` = 无期限）。**不动 `model.hold`**（坚守回合）。
+
+        ⚠️ 期限的**下界是当前回合**（游戏判定 `game.turn > self.turns` ⇒ 超期，
+        另有 `turn == turns and phase > 0` ⇒ 非主目标直接失败）
+        ⇒ 改到 ≤ 当前回合，读档后立刻判失败。
+        """
+        return Edit("battle_objective_turns",
+                    {"objective_id": objective_id, "turns": turns})
 
     # ---------------------------------------------------------------- 描述
 
@@ -538,6 +550,8 @@ class Edit:
         if k == "city_restore":
             uv = p.get("uv")
             return "修复废墟城市 %s" % (tuple(uv) if isinstance(uv, (list, tuple)) else uv,)
-        if k == "battle_turns":
-            return "当前战斗加 %s 回合（总上限与各目标期限一起加）" % p.get("delta")
+        if k == "battle_total_turns":
+            return "战斗总回合上限 → %s" % p.get("total")
+        if k == "battle_objective_turns":
+            return "目标 %s 的期限 → %s" % (p.get("objective_id"), p.get("turns"))
         return k

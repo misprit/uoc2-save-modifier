@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import yamlio
 from .capabilities import Capabilities
+from .turns import difficulty_extra, num_turns
 from .discovery import SaveInfo
 from .paths import CorePaths
 
@@ -876,6 +877,10 @@ class Save:
             "editable": bool(caps.can_edit_turns),
             "base_num_turns": None,
             "turn": None,
+            "level": None,
+            "extra_turns": 0,
+            "num_turns": None,
+            "min_objective_turns": None,
             "objectives": [],
         }
         d = self.battle_dir()
@@ -889,6 +894,17 @@ class Save:
             tn = main.get("turn")
             if isinstance(tn, int) and not isinstance(tn, bool):
                 out["turn"] = tn
+            flags = main.get("flags")
+            flags = flags if isinstance(flags, list) else []
+            level = self.root_main().get("level")
+            if isinstance(level, str):
+                out["level"] = level
+            extra = difficulty_extra(self.paths.game_dir, level, flags)
+            out["extra_turns"] = extra
+            if b is not None:
+                out["num_turns"] = num_turns(b, extra)
+            if tn is not None:
+                out["min_objective_turns"] = tn + 1
         objs = self.read_yaml("%s/objectives.yml" % d, [])
         if isinstance(objs, list):
             for o in objs:

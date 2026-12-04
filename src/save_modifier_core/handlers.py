@@ -23,6 +23,7 @@ from .catalog import THEATER_ASSET_TYPES
 from .container import ORDER_LISTS, theater_group_index, theater_side_cn
 from .edits import UNSET, Edit
 from .packing import rewrite_inner_zip
+from .turns import difficulty_extra, num_turns
 
 __all__ = ["Outcome", "apply_edit"]
 
@@ -2711,95 +2712,109 @@ def _city_restore(w, e: Edit) -> Outcome:
 #: `if self.state not in FINAL_STATES` 硬闸。
 OBJECTIVE_FINAL_STATES = (2, 4)
 
-#: 一次最多加几回合（用户 2026-12-04 拍板）。
-TURNS_DELTA_MAX = 9
+def _battle_turns_ctx(w):
+    """当前战斗的回合上下文（一次读齐，别处不必重复解析）。
 
-
-def _battle_turns(w, e: Edit) -> Outcome:
-    """给当前战斗**加回合**（`Edit.battle_turns`）。
-
-    **三处一起改**（研究见 `docs/回合数修改-可行性研究.md`）：
-    ① `games/<场景>/main.yml` 的 `base_num_turns`（战斗总闸）；
-    ② `games/<场景>/objectives.yml` 每个目标的 `model.turns` / `model.hold`
-       （**只改 > 0 的**）；
-    ③ `games/<场景>/archive` 内层每个 `<快照>/main.yml` 的 `base_num_turns`
-       （防游戏内撤销改回旧值）。
-
-    ⚠️ 目标期限与 `base_num_turns` **完全无关**（各判各的），所以必须一起改；
-    只改 ① 等于「多出空转回合」，玩家拿不到任何奖励。
+    返回 `(battle_dir, main, base, turn, extra, num_turns)`：
+    `base` = 存档里的 `base_num_turns`；`turn` = 当前回合
+    （**只读** —— 它是 archive 的索引键，改它必崩）；
+    `extra` = 难度加成；`num_turns` = **实际结算上限**。
     """
-    oc = Outcome()
-    delta = (e.params or {}).get("delta")
-    if not _is_int(delta):
-        oc.errors.append("加回合数必须是整数（收到 %r）" % (delta,))
-        return oc
-    if not (1 <= delta <= TURNS_DELTA_MAX):
-        oc.errors.append("一次只能加 1~%d 回合（收到 %d）" % (TURNS_DELTA_MAX, delta))
-        return oc
-
     battle_dir = w.save.battle_dir()
     if battle_dir is None:
+        return None
+    main = w.table("%s/main.yml" % battle_dir, {})
+    if not isinstance(main, dict):
+        return None
+    base = main.get("base_num_turns")
+    if not _is_int(base):
+        base = None
+    turn = main.get("turn")
+    if not _is_int(turn):
+        turn = None
+    flags = main.get("flags")
+    flags = flags if isinstance(flags, list) else []
+    level = w.save.root_main().get("level")
+    extra = difficulty_extra(w.save.paths.game_dir, level, flags)
+    limit = num_turns(base, extra) if base is not None else None
+    return (battle_dir, main, base, turn, extra, limit)
+
+
+def _batch_final_total(w):
+    """这一批编辑**全部执行完**后，**总回合上限**会是多少。
+
+    同一批里既改总回合、又改某个目标的期限时 ⇒ 校验必须用**改后**的总回合，
+    否则会拿存档旧值误判（与 `_batch_final_hq_field` 同理）。
+    """
+    final = None
+    for ed in (getattr(w, "batch_edits", None) or []):
+        if getattr(ed, "kind", None) != "battle_total_turns":
+            continue
+        v = (getattr(ed, "params", None) or {}).get("total")
+        if _is_int(v):
+            final = v
+    return final
+
+
+def _objectives_over_limit(w, battle_dir, limit):
+    """哪些目标的期限**超过实际上限**（返回 `(名字, 期限)` 列表）。"""
+    if limit is None:
+        return []
+    entry = "%s/objectives.yml" % battle_dir
+    if not w.save.has(entry):
+        return []
+    objs = w.save.read_yaml(entry, [])
+    if not isinstance(objs, list):
+        return []
+    out = []
+    for o in objs:
+        if not isinstance(o, dict):
+            continue
+        model = o.get("model")
+        if not isinstance(model, dict):
+            continue
+        t = model.get("turns")
+        if _is_int(t) and t > limit:
+            out.append((o.get("name_brief") or ("#" + str(o.get("id"))), t))
+    return out
+
+
+def _battle_total_turns(w, e: Edit) -> Outcome:
+    """把**战斗总回合上限**改成绝对值（`Edit.battle_total_turns`）。
+
+    写两处（**必须一起改**，否则游戏内撤销会把上限改回旧值）：
+
+    ① `games/<场景>/main.yml` 的 `base_num_turns`；
+    ② `games/<场景>/archive` 内层每个 `<快照>/main.yml` 的 `base_num_turns`
+       （游戏内「撤销」用快照覆盖它 —— `hard_set_state_on_ar_ord`）。
+    """
+    oc = Outcome()
+    total = (e.params or {}).get("total")
+    if not _is_int(total):
+        oc.errors.append("总回合上限必须是整数（收到 %r）" % (total,))
+        return oc
+    ctx = _battle_turns_ctx(w)
+    if ctx is None:
         oc.errors.append("当前存档没有进行中的战斗 —— 回合数是战斗里的东西")
         return oc
-
+    battle_dir, main, base, turn, extra, _limit = ctx
     entry_main = "%s/main.yml" % battle_dir
     if not w.require(w.caps.can_edit_turns, "turns", entry_main):
         return oc
+    if total < 1:
+        oc.errors.append("总回合上限必须 ≥ 1（收到 %d）" % total)
+        return oc
+    if turn is not None and total < turn:
+        oc.errors.append(
+            "总回合上限不能小于当前回合（第 %d 回合）—— 游戏在 "
+            "`turn == num_turns` 时才结算回合数，调小了战斗就永远不会结束"
+            % turn)
+        return oc
 
-    # ---- ① 战斗总闸 ----
-    data = w.table(entry_main, {})
-    if not isinstance(data, dict):
-        oc.errors.append("%s 结构异常" % entry_main)
-        return oc
-    base = data.get("base_num_turns")
-    if not _is_int(base) or base < 1:
-        oc.errors.append("%s 的 base_num_turns=%r 异常（应为 ≥1 的整数）"
-                         % (entry_main, base))
-        return oc
-    data["base_num_turns"] = base + delta
+    main["base_num_turns"] = total
     w.touch(entry_main)
 
-    # ---- ② 各目标期限 ----
-    entry_obj = "%s/objectives.yml" % battle_dir
-    bumped = 0
-    if w.save.has(entry_obj):
-        objs = w.table(entry_obj, [])
-        if not isinstance(objs, list):
-            oc.errors.append("%s 结构异常" % entry_obj)
-            return oc
-        finals = []
-        for o in objs:
-            if not isinstance(o, dict):
-                continue
-            st = o.get("state")
-            model = o.get("model")
-            if not isinstance(model, dict):
-                continue
-            turns = model.get("turns")
-            if _is_int(st) and st in OBJECTIVE_FINAL_STATES \
-                    and _is_int(turns) and turns > 0:
-                finals.append(o.get("id"))
-        if finals:
-            oc.errors.append(
-                "这些目标已经是终态（失败或已最终占领），改期限救不回来：%s"
-                "—— 请先在游戏里撤销/重打，或换一个存档"
-                % "、".join(str(x) for x in finals))
-            return oc
-        for o in objs:
-            if not isinstance(o, dict):
-                continue
-            model = o.get("model")
-            if not isinstance(model, dict):
-                continue
-            for key in ("turns", "hold"):
-                v = model.get(key)
-                if _is_int(v) and v > 0:
-                    model[key] = v + delta
-                    bumped += 1
-        if bumped:
-            w.touch(entry_obj)
-
-    # ---- ③ archive 内层快照（防撤销改回旧值） ----
+    # ---- archive 内层快照（防撤销改回旧值）----
     entry_arc = "%s/archive" % battle_dir
     raw = w.save.read_bytes(entry_arc)
     snapped = 0
@@ -2807,19 +2822,18 @@ def _battle_turns(w, e: Edit) -> Outcome:
         try:
             import io as _io
             import zipfile as _zipfile
+
             replacements: dict[str, bytes] = {}
             with _zipfile.ZipFile(_io.BytesIO(raw), "r") as inner:
                 for info in inner.infolist():
                     if not info.filename.endswith("/main.yml"):
                         continue
                     text = inner.read(info.filename).decode("utf-8")
-                    m = re.search(r"(?m)^base_num_turns: (\d+)$", text)
-                    if not m:
+                    if not re.search(r"(?m)^base_num_turns: \d+$", text):
                         continue
-                    old = int(m.group(1))
                     new_text, cnt = re.subn(
                         r"(?m)^base_num_turns: \d+$",
-                        "base_num_turns: %d" % (old + delta), text)
+                        "base_num_turns: %d" % total, text)
                     if cnt == 1:
                         replacements[info.filename] = new_text.encode("utf-8")
                         snapped += 1
@@ -2829,9 +2843,92 @@ def _battle_turns(w, e: Edit) -> Outcome:
             oc.errors.append("%s 内层 ZIP 处理失败：%s" % (entry_arc, exc))
             return oc
 
-    oc.summary = ("当前战斗加 %d 回合：总上限 %d → %d；"
-                  "目标期限字段 +%d 处；archive 快照 +%d 个"
-                  % (delta, base, base + delta, bumped, snapped))
+    # ---- 提醒：新的实际上限会让哪些目标永远达不成 ----
+    limit = num_turns(total, extra)
+    for name, t in _objectives_over_limit(w, battle_dir, limit):
+        oc.warnings.append(
+            "目标「%s」的期限是 %d，超过新的实际上限 %d ⇒ 那个目标永远达不成"
+            % (name, t, limit))
+
+    oc.summary = ("战斗总回合上限 %s → %d（实际结算上限 %d）；archive 快照 +%d 个"
+                  % (base, total, limit, snapped))
+    return oc
+
+
+def _battle_objective_turns(w, e: Edit) -> Outcome:
+    """把**某个目标的期限**改成绝对值（`Edit.battle_objective_turns`）。
+
+    只改 `objectives.yml` 里该目标的 `model.turns`；**`model.hold` 不动**。
+    ⚠️ 目标期限**不在游戏内撤销的覆盖范围**（撤销覆盖的是目标的实体状态，
+    期限存在 `objectives.yml` 里、不在 `ObjectiveState` 实例上）⇒ 不必同步 archive。
+    """
+    oc = Outcome()
+    params = e.params or {}
+    oid = params.get("objective_id")
+    turns = params.get("turns")
+    if not _is_int(oid):
+        oc.errors.append("目标 id 必须是整数（收到 %r）" % (oid,))
+        return oc
+    if not _is_int(turns):
+        oc.errors.append("目标期限必须是整数（收到 %r）" % (turns,))
+        return oc
+    ctx = _battle_turns_ctx(w)
+    if ctx is None:
+        oc.errors.append("当前存档没有进行中的战斗 —— 回合数是战斗里的东西")
+        return oc
+    battle_dir, _main, base, turn, extra, _limit = ctx
+    entry_obj = "%s/objectives.yml" % battle_dir
+    if not w.require(w.caps.can_edit_turns, "turns", entry_obj):
+        return oc
+    objs = w.table(entry_obj, [])
+    if not isinstance(objs, list):
+        oc.errors.append("%s 结构异常" % entry_obj)
+        return oc
+    target = None
+    for o in objs:
+        if isinstance(o, dict) and o.get("id") == oid:
+            target = o
+            break
+    if target is None:
+        oc.errors.append("存档里没有 id=%r 的目标" % (oid,))
+        return oc
+    model = target.get("model")
+    if not isinstance(model, dict):
+        oc.errors.append("目标 %s 的 model 结构异常" % (oid,))
+        return oc
+    st = target.get("state")
+    if _is_int(st) and st in OBJECTIVE_FINAL_STATES:
+        oc.errors.append(
+            "目标 %s 已经是终态（失败或已最终占领），改期限救不回来 —— "
+            "请先在游戏里撤销/重打，或换一个存档" % (oid,))
+        return oc
+    if turns != -1 and turns < 1:
+        oc.errors.append(
+            "目标期限必须 ≥ 1，或填 -1 表示「无期限」（收到 %d）" % turns)
+        return oc
+    if turns != -1 and turn is not None and turns <= turn:
+        oc.errors.append(
+            "目标期限必须**大于当前回合**（第 %d 回合）—— 期限 ≤ 当前回合时，"
+            "游戏一读档就会判它超期失败（收到 %d）" % (turn, turns))
+        return oc
+    # 批内交叉校验：总回合上限**这一批改完之后**的值
+    total_new = _batch_final_total(w)
+    limit = num_turns(total_new if total_new is not None else (base or 0), extra)
+    if turns != -1 and turns > limit:
+        oc.errors.append(
+            "目标期限 %d 超过总回合上限（实际结算上限 %d）—— 那个目标永远达不成"
+            % (turns, limit))
+        return oc
+
+    old = model.get("turns")
+    model["turns"] = turns
+    w.touch(entry_obj)
+    hold = model.get("hold")
+    if _is_int(hold) and hold > 0 and turns != -1 and turns < hold:
+        oc.warnings.append(
+            "目标 %s 的坚守回合是 %d，比期限 %d 还晚 —— 期限到了却还得坚守，"
+            "这两个数互相矛盾" % (oid, hold, turns))
+    oc.summary = ("目标 %s 的期限 %s → %s" % (oid, old, turns))
     return oc
 
 
@@ -2867,7 +2964,8 @@ _HANDLERS = {
     "theater_asset_add": _theater_asset_add,
     "theater_asset_remove": _theater_asset_remove,
     "city_restore": _city_restore,
-    "battle_turns": _battle_turns,
+    "battle_total_turns": _battle_total_turns,
+    "battle_objective_turns": _battle_objective_turns,
 }
 
 
