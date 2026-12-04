@@ -158,9 +158,9 @@ catalog.spec_types() / catalog.fronts() / catalog.store_defaults()
 > 但它会**整体回滚**玩家的整个存档状态 —— 用户只想撤销**刚才改的那一个数值**时，它帮不上忙。
 > 因此修改器需要自己的**单步/多步撤销栈**（§6.4）。
 
-### 0.3 本次范围（32 种编辑）
+### 0.3 本次范围（33 种编辑）
 
-核心库一共支持 **32 种编辑**（`src/save_modifier_core/edits.py::EDIT_KINDS`），
+核心库一共支持 **33 种编辑**（`src/save_modifier_core/edits.py::EDIT_KINDS`），
 **按写入目标**分组如下（`kind` 写错会直接报错，不会静默忽略）：
 
 | 组 | 写入目标 | 编辑 kind（`EDIT_KINDS`） |
@@ -178,6 +178,7 @@ catalog.spec_types() / catalog.fronts() / catalog.store_defaults()
 | 回合总上限 ⭐ | **战斗层** `games/<场景>/main.yml` + **回合历史** archive（内层 ZIP） | `battle_total_turns` —— **L3 例外 ③ + 唯一的 L4 例外**（研究见 `docs/回合数修改-可行性研究.md`） |
 | 目标期限 ⭐ | **战斗层** `games/<场景>/objectives.yml` | `battle_objective_turns` —— **L3 例外 ③**（研究见 `docs/回合数修改-可行性研究.md`） |
 | 目标重置 ⭐ | **战斗层** `games/<场景>/objectives.yml` + **回合历史** archive（内层 ZIP） | `battle_objective_reset` —— 把「占领过又丢失」的目标改回未决（研究见 `docs/回合数修改-可行性研究.md` 第二十五节） |
+| 清除恶劣天气 ⭐ | **战斗层** `games/<场景>/weather.npz` + **回合历史** archive（内层 ZIP） | `battle_clear_weather` —— 把地图上所有雪/泥天气格改成正常（dry）（研究见 `docs/回合数修改-可行性研究.md` 第二十六节） |
 
 ⚠️ **三个 L3 例外**：
 ① **战区资产**与②**作战标记**写的是**同一张文件**（当前战斗层那张 `main.yml`）：
