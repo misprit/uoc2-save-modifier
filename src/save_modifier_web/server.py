@@ -567,7 +567,8 @@ def api_view(save_id: str) -> dict:
             for e in ("infantry", "armor")
         }
 
-        # 回合数（「+1」页）：总回合上限 + 各目标期限（只读；写入走 battle_turns）
+        # 回合页：总回合上限 + 各目标期限 + 天气统计（只读；写入走 battle_total_turns /
+        # battle_objective_turns / battle_objective_reset / battle_clear_weather）
         try:
             _ti = save.battle_turns_info()
             data["turns"] = _jsonable(_ti)
