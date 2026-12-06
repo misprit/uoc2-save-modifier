@@ -440,6 +440,185 @@ class TestVariantRoster(unittest.TestCase):
             self.assertEqual(got, {1, 2})
 
 
+class TestVariantRosterThreeFiles(unittest.TestCase):
+    """变体名册 = **三文件**（`units` / `enroute_units` / `prepositioned_assets`）。
+
+    规则来源：游戏 `variant_serialization.pyc` 的字节码 + 与游戏真值对拍
+    （`docs/证据脚本/e176_variant_three_files.py`：**108/108** 一致；
+    只看 `units.yml` 的旧口径在 **90/108** 个变体上是错的）。
+
+    * `units.yml` / `prepositioned_assets.yml` 在 `_entity_filenames` 里
+      ⇒ **变体条目原样保留** + 基础里 id 不在（`deleted_entities` ∪ 变体 id）的补进来；
+      `deleted_entities` 的键分别是 **`units`** 与 **`pp_assets`**；
+    * `enroute_units.yml` **不在** `_entity_filenames` 里
+      ⇒ **只看变体目录**，基础的在途单位**不继承**（变体没这文件 ⇒ 一个都没有）。
+    """
+
+    @staticmethod
+    def _write(d, name, data):
+        import yaml
+        (d / name).write_text(yaml.safe_dump(data, allow_unicode=True),
+                              encoding="utf-8")
+
+    def _mk(self, tmp, base_files, var_files):
+        base = tmp / "base"
+        var = tmp / "var"
+        base.mkdir()
+        var.mkdir()
+        for n, v in base_files.items():
+            self._write(base, n, v)
+        for n, v in var_files.items():
+            self._write(var, n, v)
+        return base, var
+
+    # ---- 游戏包目录版 ----
+
+    def test_enroute_base_is_not_inherited(self):
+        """变体目录没有 `enroute_units.yml` ⇒ 基础的在途单位**不继承**。"""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            base, var = self._mk(
+                Path(d),
+                {"units.yml": [{"id": 1}],
+                 "enroute_units.yml": [{"unit": {"id": 10}}]},
+                {"units.yml": [{"id": 1}]})
+            got = ap.variant_roster_unit_ids(base, var)
+            self.assertEqual(got, {1})
+
+    def test_enroute_variant_file_replaces_base(self):
+        """变体有自己的 `enroute_units.yml` ⇒ 只用变体那份。"""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            base, var = self._mk(
+                Path(d),
+                {"units.yml": [{"id": 1}],
+                 "enroute_units.yml": [{"unit": {"id": 10}}]},
+                {"units.yml": [{"id": 1}],
+                 "enroute_units.yml": [{"unit": {"id": 20}}]})
+            got = ap.variant_roster_unit_ids(base, var)
+            self.assertEqual(got, {1, 20})
+
+    def test_pp_assets_merged_with_pp_assets_key(self):
+        """预置资产按**条目自己的 id** 合并，删除键是 `pp_assets`。"""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            base, var = self._mk(
+                Path(d),
+                {"units.yml": [],
+                 "prepositioned_assets.yml": [
+                     {"id": 1, "unit": {"id": 100}},
+                     {"id": 2, "unit": {"id": 101}}]},
+                {"prepositioned_assets.yml": [{"id": 1, "unit": {"id": 200}}],
+                 "deleted_entities.yml": {"pp_assets": [2]}})
+            got = ap.variant_roster_unit_ids(base, var)
+            self.assertEqual(got, {200})
+
+    def test_pp_assets_base_is_merged_in(self):
+        """变体没动到的预置资产 ⇒ 从基础补进来。"""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            base, var = self._mk(
+                Path(d),
+                {"units.yml": [],
+                 "prepositioned_assets.yml": [
+                     {"id": 1, "unit": {"id": 100}},
+                     {"id": 2, "unit": {"id": 101}}]},
+                {"prepositioned_assets.yml": [{"id": 1, "unit": {"id": 200}}]})
+            got = ap.variant_roster_unit_ids(base, var)
+            self.assertEqual(got, {200, 101})
+
+    def test_deleted_does_not_drop_variant_own_entry(self):
+        """`deleted_entities` 只挡**基础**条目；变体自己的条目原样保留。"""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            base, var = self._mk(
+                Path(d),
+                {"units.yml": [{"id": 3}, {"id": 4}]},
+                {"units.yml": [{"id": 3}],
+                 "deleted_entities.yml": {"units": [3]}})
+            got = ap.variant_roster_unit_ids(base, var)
+            self.assertEqual(got, {3, 4})
+
+    def test_units_merge_plus_enroute_and_pp(self):
+        """三文件一起：units 合并 + 变体在途 + 预置资产合并。"""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            base, var = self._mk(
+                Path(d),
+                {"units.yml": [{"id": 1}, {"id": 2}, {"id": 3}],
+                 "enroute_units.yml": [{"unit": {"id": 10}}],
+                 "prepositioned_assets.yml": [{"id": 1, "unit": {"id": 100}}]},
+                {"units.yml": [{"id": 1}, {"id": 99}],
+                 "enroute_units.yml": [{"unit": {"id": 20}}],
+                 "prepositioned_assets.yml": [{"id": 2, "unit": {"id": 200}}],
+                 "deleted_entities.yml": {"units": [3]}})
+            got = ap.variant_roster_unit_ids(base, var)
+            self.assertEqual(got, {1, 2, 99, 20, 100, 200})
+
+    def test_deleted_entities_argument_is_used(self):
+        """显式传入的 `deleted_entities` 优先于变体目录里的文件。"""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            base, var = self._mk(
+                Path(d),
+                {"units.yml": [{"id": 1}, {"id": 2}]},
+                {"units.yml": [{"id": 1}]})
+            got = ap.variant_roster_unit_ids(base, var, {"units": [2]})
+            self.assertEqual(got, {1})
+
+    # ---- 存档版（`document/scenarios/<场景>/variants/<变体>/`）----
+
+    class _FakeSave:
+        def __init__(self, files):
+            self._files = files
+
+        def read_yaml(self, name):
+            if name not in self._files:
+                raise KeyError(name)
+            return self._files[name]
+
+    def test_from_save_reads_three_files(self):
+        save = self._FakeSave({
+            "document/scenarios/bocage/units.yml": [{"id": 1}, {"id": 2}],
+            "document/scenarios/bocage/enroute_units.yml":
+                [{"unit": {"id": 10}}],
+            "document/scenarios/bocage/prepositioned_assets.yml":
+                [{"id": 1, "unit": {"id": 100}}],
+            "document/scenarios/bocage/variants/caen/units.yml":
+                [{"id": 1}, {"id": 99}],
+            "document/scenarios/bocage/variants/caen/enroute_units.yml":
+                [{"unit": {"id": 20}}],
+            "document/scenarios/bocage/variants/caen/"
+            "prepositioned_assets.yml": [{"id": 2, "unit": {"id": 200}}],
+            "document/scenarios/bocage/variants/caen/deleted_entities.yml":
+                {"units": [2]},
+        })
+        got = ap.variant_roster_ids_from_save(save, "bocage", "caen")
+        self.assertEqual(got, {1, 99, 20, 100, 200})
+
+    def test_from_save_enroute_base_not_inherited(self):
+        save = self._FakeSave({
+            "document/scenarios/bocage/units.yml": [{"id": 1}],
+            "document/scenarios/bocage/enroute_units.yml":
+                [{"unit": {"id": 10}}],
+            "document/scenarios/bocage/variants/caen/units.yml": [{"id": 1}],
+        })
+        got = ap.variant_roster_ids_from_save(save, "bocage", "caen")
+        self.assertEqual(got, {1})
+
+    def test_from_save_returns_empty_when_nothing_present(self):
+        save = self._FakeSave({})
+        self.assertEqual(
+            ap.variant_roster_ids_from_save(save, "bocage", "caen"), set())
+
+
 class TestVariantSelection(unittest.TestCase):
     """变体判定（游戏 `_Segment.variant_to_play` 的口径）。
 
@@ -509,7 +688,7 @@ class TestPublicSurface(unittest.TestCase):
                      "count_appearances", "scenarios_from_segments",
                      "player_faction_of", "faction_of_unit_type",
                      "tokens_list_2_dict", "select_variant", "branch_segments",
-                     "variant_roster_ids",
+                     "variant_roster_ids", "variant_roster_unit_ids",
                      "AppearanceReport", "future_appearances"):
             self.assertTrue(hasattr(ap, name), name)
 

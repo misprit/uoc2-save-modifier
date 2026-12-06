@@ -67,7 +67,19 @@ def _main_inner():
     ...
 ```
 
-`e171`–`e174` 四个脚本**已全部接上守卫**；
+`e171`–`e174`、`e176` 五个脚本**已全部接上守卫**；
+
+### 近期脚本
+
+| 脚本 | 证明什么 |
+|---|---|
+| `e171_branch_data.py` | 游戏包自带全部分支数据 |
+| `e172_appearances_truth.py` | 历史线口径与游戏真值逐单位一致 |
+| `e173_dup_maxst_and_faction.py` | 重复 `max_st` + 玩家阵营的权威来源 |
+| `e174_vs_neighbor.py` | 与隔壁研究对照（58/58） |
+| `e175_guard_selftest.py` | 只读守卫自检（5 项） |
+| `e176_variant_three_files.py` | **变体名册三文件**与游戏真值对拍（108/108；只 `units.yml` 的旧口径 90/108 不一致） |
+
 `tests/test_appearances_real.py` 用类级 mixin `ReadOnlyGameDirMixin` 守护
 （`addCleanup` ⇒ 即使用例 `skipTest` 也会比对）。
 

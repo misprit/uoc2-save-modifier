@@ -334,6 +334,177 @@ class TestVariantSelectionAgainstGame(ReadOnlyGameDirMixin, unittest.TestCase):
             self.skipTest("没有可对照的存档")
 
 
+class _DictOnlySerialization:
+    """只读序列化对象的**表示层**代理：强制 `ns=False`（返回 dict）。
+
+    ⚠️ 游戏的 `SerializationDirectory.load_yaml` 默认 `ns=True` ⇒ 返回
+    `types.SimpleNamespace`；而 `VariantSerialization.load_yaml` 内部用
+    **`e['id']` 下标** ⇒ 不传 validation_schema 直接调会抛
+    `TypeError: 'types.SimpleNamespace' object is not subscriptable`。
+    实机路径不炸是因为调用方都传了 schema。
+    本代理**只改返回值的表示**，合并语义仍由游戏自己的
+    `VariantSerialization` 决定。
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def isfile(self, *path):
+        return self._inner.isfile(*path)
+
+    def subdirs(self, *path):
+        return self._inner.subdirs(*path)
+
+    def load_yaml(self, *path, **kw):
+        kw["ns"] = False
+        return self._inner.load_yaml(*path, **kw)
+
+    def load_numpy(self, *path, **kw):
+        return self._inner.load_numpy(*path, **kw)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _game_variant_roster(scen_dir: Path, variant: str) -> set:
+    """游戏自己的 `VariantSerialization`（for_game=True）读三文件 ⇒ 单位 id。"""
+    from _guard import read_only_dir
+    from uoc2.state.scenario.variant_serialization import (
+        VariantSerialization)
+
+    base = _DictOnlySerialization(read_only_dir(str(scen_dir)))  # ⚠️ mode='r'
+    vs = VariantSerialization(base, variant)
+
+    def _g(obj, key):
+        if isinstance(obj, dict):
+            return obj.get(key)
+        return getattr(obj, key, None)
+
+    out = set()
+    for u in (vs.load_yaml("units.yml") or []):
+        v = _g(u, "id")
+        if v is not None:
+            out.add(int(v))
+    for e in (vs.load_yaml("enroute_units.yml") or []):
+        uu = _g(e, "unit")
+        if uu is not None:
+            v = _g(uu, "id")
+            if v is not None:
+                out.add(int(v))
+    for p in (vs.load_yaml("prepositioned_assets.yml") or []):
+        uu = _g(p, "unit")
+        if uu is not None:
+            v = _g(uu, "id")
+            if v is not None:
+                out.add(int(v))
+    return out
+
+
+def _iter_game_variants():
+    """游戏包里全部 (战役, 场景, 变体, 场景目录, 变体目录)。"""
+    pkgs = GAME_DIR / "_packages"
+    if not pkgs.is_dir():
+        return
+    for pkg in sorted(pkgs.iterdir()):
+        cdir = pkg / "data" / "campaigns"
+        if not cdir.is_dir():
+            continue
+        for camp in sorted(cdir.iterdir()):
+            sroot = camp / "scenarios"
+            if not sroot.is_dir():
+                continue
+            for scen in sorted(sroot.iterdir()):
+                vroot = scen / "variants"
+                if not vroot.is_dir():
+                    continue
+                for var in sorted(vroot.iterdir()):
+                    if var.is_dir():
+                        yield (camp.name, scen.name, var.name, scen, var)
+
+
+class TestVariantRosterAgainstGame(ReadOnlyGameDirMixin, unittest.TestCase):
+    """变体名册（三文件）必须与**游戏自己的 `VariantSerialization`** 一致。
+
+    判据来源：`docs/证据脚本/e176_variant_three_files.py`
+    （实测 108/108 一致；只看 `units.yml` 的旧口径 90/108 不一致）。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        if not (GAME_DIR / "lib" / "uoc2").is_dir():
+            raise unittest.SkipTest("本机没装游戏")
+
+    def test_package_variant_roster_matches_game(self):
+        _setup_game()
+        from save_modifier_core.appearances import variant_roster_unit_ids
+
+        checked = 0
+        for camp, scen, var, scen_dir, var_dir in _iter_game_variants():
+            truth = _game_variant_roster(scen_dir, var)
+            ours = variant_roster_unit_ids(scen_dir, var_dir)
+            self.assertEqual(
+                ours, truth,
+                "变体名册与游戏不一致：%s/%s/%s  我们多=%s  游戏多=%s"
+                % (camp, scen, var, sorted(ours - truth),
+                   sorted(truth - ours)))
+            checked += 1
+        self.assertGreater(checked, 0, "游戏包里没找到任何变体")
+
+    def test_save_variant_roster_matches_game(self):
+        """存档里的变体名册（存档优先路径）与游戏真值一致。"""
+        _setup_game()
+        from save_modifier_core import open_save
+        from save_modifier_core.appearances import variant_roster_ids_from_save
+        from tests._helpers import save_root
+
+        d = save_root() / "campaigns"
+        if not d.is_dir():
+            self.skipTest("没有战役存档目录")
+        saves = [p for p in sorted(d.glob("*.usg"))
+                 if "BACKUP" not in p.name]
+        if not saves:
+            self.skipTest("没有战役存档")
+
+        # 变体目录索引：<战役>.usc/<场景>/<变体>
+        index = {}
+        for camp, scen, var, scen_dir, _var_dir in _iter_game_variants():
+            index[(camp.replace(".usc", ""), scen, var)] = scen_dir
+
+        checked = 0
+        for p in saves:
+            try:
+                with open_save(str(p)) as save:
+                    names = list(save.list_names())
+                    campaign_id = (save.root_main() or {}).get("campaign_id")
+                    prefix = "document/scenarios/"
+                    seen = set()
+                    for n in names:
+                        if not n.startswith(prefix):
+                            continue
+                        parts = n[len(prefix):].split("/")
+                        if len(parts) >= 4 and parts[1] == "variants":
+                            seen.add((parts[0], parts[2]))
+                    for scen, var in sorted(seen):
+                        key = (str(campaign_id), scen, var)
+                        if key not in index:
+                            continue
+                        truth = _game_variant_roster(index[key], var)
+                        ours = variant_roster_ids_from_save(save, scen, var)
+                        self.assertEqual(
+                            ours, truth,
+                            "存档 %s 的变体名册与游戏不一致：%s/%s  我们多=%s"
+                            "  游戏多=%s"
+                            % (p.name, scen, var, sorted(ours - truth),
+                               sorted(truth - ours)))
+                        checked += 1
+            except AssertionError:
+                raise
+            except Exception:
+                continue
+        if checked == 0:
+            self.skipTest("存档里没有可对照的变体")
+
+
 class TestExtendedScope(unittest.TestCase):
     """扩展口径（分支 + 变体）——**游戏没有这个数字** ⇒ 自建不变量基准。
 

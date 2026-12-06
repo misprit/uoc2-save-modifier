@@ -73,6 +73,7 @@ __all__ = [
     "tokens_list_2_dict",
     "unit_upgrade_pairs",
     "variant_roster_ids",
+    "variant_roster_unit_ids",
     "variant_roster_ids_from_save",
 ]
 
@@ -694,23 +695,144 @@ def variant_roster_ids(base_dir: Path, variant_dir: Path,
         return [x for x in (raw or []) if isinstance(x, dict)]
 
     var = _ids(variant_dir)
-    # 变体自己的条目：去掉被删的
-    var = [e for e in var
-           if e.get("id") is None or int(e["id"]) not in deleted]
+    # ⚠️ 变体自己的条目**原样保留**（游戏 `variant_serialization.py:52-55`
+    #    只用 deleted 去挡**基础**条目）⇒ deleted 里出现变体自己的 id 时，
+    #    变体那份仍然算数。实测 108 个变体里这种交集为 0，但口径按字节码写。
     var_ids = {int(e["id"]) for e in var if e.get("id") is not None}
 
     out = set(var_ids)
-    # 基础里**没有**出现在变体中的单位 ⇒ 补进来（游戏的合并语义）
+    # 基础里 id 不在（deleted ∪ 变体 id）的 ⇒ 补进来（游戏的合并语义）
+    blocked = set(deleted) | var_ids
     base = _ids(base_dir)
     for e in base:
         if e.get("id") is None:
             continue
         uid = int(e["id"])
-        if uid in deleted:
-            continue
-        if uid not in var_ids:
+        if uid not in blocked:
             out.add(uid)
     return out
+
+
+def _entity_entries(raw: Any) -> list[Mapping[str, Any]]:
+    """YAML 列表 → 只留字典条目（坏条目跳过，不让整个名册崩掉）。"""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [x for x in raw if isinstance(x, Mapping)]
+
+
+def _merged_entity_entries(var_entries: Sequence[Mapping[str, Any]],
+                           base_entries: Sequence[Mapping[str, Any]],
+                           deleted_ids: Iterable[int],
+                           ) -> list[Mapping[str, Any]]:
+    """游戏的合并语义（`variant_serialization.py:50-55`）。
+
+    ```
+    deleted = set(deleted_entities.get(ent_attr, []))
+    deleted.update(e['id'] for e in var_entities)     # 变体自己的 id 也进 deleted
+    var_entities.extend(e for e in base if e['id'] not in deleted)
+    ```
+
+    ⇒ **变体条目原样保留**；基础里 id 不在（`deleted_entities` ∪ 变体 id）
+    的补进来。
+    """
+    var_ids: set[int] = set()
+    for e in var_entries:
+        v = e.get("id")
+        if v is None:
+            continue
+        try:
+            var_ids.add(int(v))
+        except (TypeError, ValueError):
+            continue
+    blocked = set(deleted_ids) | var_ids
+    out: list[Mapping[str, Any]] = list(var_entries)
+    for e in base_entries:
+        v = e.get("id")
+        if v is None:
+            continue
+        try:
+            uid = int(v)
+        except (TypeError, ValueError):
+            continue
+        if uid not in blocked:
+            out.append(e)
+    return out
+
+
+def _ids_from_entries(units: Iterable[Mapping[str, Any]],
+                      enroute: Iterable[Mapping[str, Any]],
+                      assets: Iterable[Mapping[str, Any]]) -> set[int]:
+    """条目 → 单位 id（游戏 `_load_scenario_unit_ids` 的取法）。"""
+    out: set[int] = set()
+    for u in units:
+        v = u.get("id")
+        if v is not None:
+            try:
+                out.add(int(v))
+            except (TypeError, ValueError):
+                continue
+    for src in (enroute, assets):
+        for e in src:
+            uu = e.get("unit")
+            if not isinstance(uu, Mapping):
+                continue
+            v = uu.get("id")
+            if v is not None:
+                try:
+                    out.add(int(v))
+                except (TypeError, ValueError):
+                    continue
+    return out
+
+
+def _deleted_ids(deleted_entities: Mapping[str, Any] | None,
+                 key: str) -> set[int]:
+    out: set[int] = set()
+    if not deleted_entities:
+        return out
+    for x in (deleted_entities.get(key) or []):
+        try:
+            out.add(int(x))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def variant_roster_unit_ids(base_dir: Path, variant_dir: Path,
+                            deleted_entities: Mapping[str, Any] | None = None
+                            ) -> set[int]:
+    """**变体场景**的单位 id 集合 —— 三文件（游戏包目录版）。
+
+    ⚠️ 三个文件的合并规则**不一样**（`variant_serialization.pyc` 字节码 +
+    `scenario_data_validation.variant_deleted_attrs`）：
+
+    | 文件 | 在 `_entity_filenames` 里？ | 规则 |
+    |---|---|---|
+    | `units.yml` | 是（键 `units`） | 变体条目 + 基础里 id 不在（deleted ∪ 变体 id）的 |
+    | `prepositioned_assets.yml` | 是（键 **`pp_assets`**） | 同上，身份是**条目自己的 `id`** |
+    | `enroute_units.yml` | **否** | **只看变体目录**；变体没这文件 ⇒ 基础的在途单位**不继承** |
+
+    与游戏真值对拍（`docs/证据脚本/e176_variant_three_files.py`）：
+    本口径 **108/108** 一致；只看 `units.yml` 的旧口径 **90/108** 不一致。
+
+    `deleted_entities` 不给 ⇒ 读 `<variant_dir>/deleted_entities.yml`。
+    """
+    if deleted_entities is None:
+        deleted_entities = _load_yaml(variant_dir / "deleted_entities.yml")
+
+    def _e(d: Path, fn: str) -> list[Mapping[str, Any]]:
+        return _entity_entries(_load_yaml(d / fn))
+
+    units = _merged_entity_entries(
+        _e(variant_dir, "units.yml"), _e(base_dir, "units.yml"),
+        _deleted_ids(deleted_entities, "units"))
+    # ⚠️ enroute_units.yml 不在 _entity_filenames ⇒ 只看变体目录
+    enroute = _e(variant_dir, "enroute_units.yml")
+    assets = _merged_entity_entries(
+        _e(variant_dir, "prepositioned_assets.yml"),
+        _e(base_dir, "prepositioned_assets.yml"),
+        _deleted_ids(deleted_entities, "pp_assets"))
+    return _ids_from_entries(units, enroute, assets)
 
 
 def variant_roster_ids_from_save(save, scenario_id: str, variant: str
@@ -719,6 +841,8 @@ def variant_roster_ids_from_save(save, scenario_id: str, variant: str
 
     存档的 `document/scenarios/<场景>/variants/<变体>/` 与游戏包**逐字节相同**
     ⇒ 存档优先，且不受游戏目录改动影响。
+
+    合并规则与 `variant_roster_unit_ids` 完全一致（三文件，见那里的表）。
     """
     getter = getattr(save, "read_yaml", None)
     if not callable(getter):
@@ -732,26 +856,28 @@ def variant_roster_ids_from_save(save, scenario_id: str, variant: str
         except Exception:
             return None
 
-    base_units = _g(base + "units.yml")
-    var_units = _g(vpre + "units.yml")
-    if var_units is None and base_units is None:
+    names = ("units.yml", "enroute_units.yml", "prepositioned_assets.yml")
+    var_raw = {n: _g(vpre + n) for n in names}
+    base_raw = {n: _g(base + n) for n in names}
+    if all(v is None for v in var_raw.values()) and \
+            all(v is None for v in base_raw.values()):
+        # 存档里既没有基础也没有变体 ⇒ 交给调用方回落游戏包
         return set()
-    deleted = _g(vpre + "deleted_entities.yml") or {}
 
-    del_units = set()
-    for x in (deleted.get("units") or []):
-        try:
-            del_units.add(int(x))
-        except (TypeError, ValueError):
-            continue
+    deleted = _g(vpre + "deleted_entities.yml")
+    if not isinstance(deleted, Mapping):
+        deleted = {}
 
-    var_ids = {int(e["id"]) for e in (var_units or [])
-               if isinstance(e, Mapping) and e.get("id") is not None}
-    var_ids -= del_units
-    base_ids = {int(e["id"]) for e in (base_units or [])
-                if isinstance(e, Mapping) and e.get("id") is not None}
-    base_ids -= del_units
-    return var_ids | (base_ids - var_ids)
+    units = _merged_entity_entries(
+        _entity_entries(var_raw["units.yml"]),
+        _entity_entries(base_raw["units.yml"]),
+        _deleted_ids(deleted, "units"))
+    enroute = _entity_entries(var_raw["enroute_units.yml"])
+    assets = _merged_entity_entries(
+        _entity_entries(var_raw["prepositioned_assets.yml"]),
+        _entity_entries(base_raw["prepositioned_assets.yml"]),
+        _deleted_ids(deleted, "pp_assets"))
+    return _ids_from_entries(units, enroute, assets)
 
 
 def load_yaml_safe(path: Path) -> Any:
@@ -989,9 +1115,8 @@ def future_appearances(save, paths=None, data=None, *,
                 var_dir = scen_dir / "variants" / sel
                 ids = variant_roster_ids_from_save(save, scen, sel)
                 if not ids and var_dir.is_dir():
-                    # 存档里没有 ⇒ 回落游戏包
-                    deleted = _load_yaml(var_dir / "deleted_entities.yml") or {}
-                    ids = variant_roster_ids(scen_dir, var_dir, deleted)
+                    # 存档里没有 ⇒ 回落游戏包（三文件口径）
+                    ids = variant_roster_unit_ids(scen_dir, var_dir)
                 if ids:
                     scenario_units[scen] = ids & player_ids or scenario_units[scen]
 
