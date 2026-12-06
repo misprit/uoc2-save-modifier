@@ -302,8 +302,10 @@ class TestBranchSegments(unittest.TestCase):
 class TestRosterSourcePreference(unittest.TestCase):
     """名册数据源：**优先存档，回落游戏包**。
 
-    ⚠️ 2026-12-06 实测：本机 `_packages/.../west.usc` 被**兄弟项目
-       清空重建** ⇒ 只读游戏包会算出 **0** 个单位。
+    ⚠️ 2026-12-06 实测：本机 `_packages/.../west.usc` 的内容被**删空**
+       ⇒ 只读游戏包会算出 **0** 个单位。
+       （原因：**本会话自己的探针**构造 `SerializationDirectory` 没传 `mode='r'`，
+       默认 `'w'` ⇒ 永久删除目录；已由用户用 Steam 恢复 ⇒ 见研究文档 §34。）
     ⇒ 存档的 `document/scenarios/<场景>/` 才是**可靠来源**
     （实测它与游戏包**逐字节相同**，且就是玩家存档里的实际配置）。
 
