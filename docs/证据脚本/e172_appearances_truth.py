@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""E172: 「单位后续还会登场几次」—— 同源对照（游戏自己的算法 vs 我们的独立复算）
+"""
+⚠️ **只读守卫**（2026-12-06 事故后新增）
+   本脚本读**游戏安装目录** ⇒ 跑前跑后对游戏目录做**快照比对**
+   （文件数 + 总大小 + mtime），不一致**立刻中止并报告**。
+   背景：本项目曾因构造游戏的 `SerializationDirectory(...)` 没传 `mode='r'`
+   （默认 `'w'` ⇒ 清空目录内容）而**永久删除**了 `west.usc` 的内容。
+E172: 「单位后续还会登场几次」—— 同源对照（游戏自己的算法 vs 我们的独立复算）
 
 取证目标：
   1) 用**游戏自己的代码**（uoc2.state.campaign.campaign.Campaign）加载真实存档，
@@ -36,6 +42,11 @@ import traceback
 from collections import defaultdict
 
 import yaml
+# ---- 只读守卫（2026-12-06 事故后新增）：任何涉及游戏目录的读都必须经过它 ----
+import sys as _sys
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _guard import guard_readonly, snapshot  # noqa: E402
+
 
 GAME = r"D:\SteamLibrary\steamapps\common\Unity of Command 2"
 GAME_LIB = os.path.join(GAME, "lib")
@@ -241,6 +252,11 @@ def our_calc(campaign_id, state, player_faction="allies"):
 
 
 def main():
+    """⚠️ 只读守卫：跑前跑后对**游戏安装目录**做快照比对，不一致立刻中止。"""
+    return guard_readonly([GAME], _main_inner)
+
+
+def _main_inner():
     save = sys.argv[1] if len(sys.argv) > 1 else None
     if not save:
         P("用法: e172_appearances_truth.py <存档路径>")

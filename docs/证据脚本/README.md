@@ -30,6 +30,58 @@ python 证据脚本\e126_unicode.py
 2. 部分脚本会**读玩家的真实存档**（只读），部分会写临时目录。
    都在 `%LOCALAPPDATA%\.uoc2\save` 下只读，不会改存档。
 
+## ⛔ 只读守卫（2026-12-06 事故后新增，**必读**）
+
+本项目曾因在**游戏安装目录**里构造游戏自己的
+`SerializationDirectory(...)` 而**永久删除**了 `west.usc` 的内容：
+
+* `SerializationDirectory.__init__(location, mode='w')` 默认 `'w'`
+  ⇒ `remove_and_create(location, create=True)`
+  ⇒ win32 分支 `os.renames(dir, dir+'_')` + `shutil.rmtree(dir_)` + `makedirs`
+  ⇒ **旧内容永久删除（不过回收站），目录只剩空壳**；
+* ⚠️ 实测：`__init__` **不保存 `mode`** ⇒ **事后查不出**它是不是写模式
+  ⇒ 只能**构造时**强制。
+
+### 三条硬规则
+
+1. **游戏安装目录 = 只读源** —— 任何探针不得在其中创建/删除/改名；
+   需要写 ⇒ **先复制到 `.scratch/` 或临时副本**。
+2. **构造游戏的序列化对象必须显式 `mode='r'`** ⇒ 用
+   `_guard.read_only_dir()` / `_guard.ReadOnlySerializationDir`。
+3. **探针必须自证只读** ⇒ 用 `_guard.guard_readonly([...], fn)`
+   （跑前跑后对目标目录做快照比对，不一致**立刻中止并报告**）。
+
+### 怎么用
+
+```python
+import sys, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _guard import guard_readonly, read_only_dir, snapshot
+
+# 读游戏目录 ⇒ 整个主流程包在守卫里
+def main():
+    return guard_readonly([GAME_DIR], _main_inner)
+
+def _main_inner():
+    ser = read_only_dir(os.path.join(GAME_DIR, "lib"))   # 强制 mode='r'
+    ...
+```
+
+`e171`–`e174` 四个脚本**已全部接上守卫**；
+`tests/test_appearances_real.py` 用类级 mixin `ReadOnlyGameDirMixin` 守护
+（`addCleanup` ⇒ 即使用例 `skipTest` 也会比对）。
+
+### 守卫自检
+
+```powershell
+python 证据脚本\_guard.py     # 需要先把游戏 lib 挂进 sys.path
+```
+
+自检覆盖：默认 mode 确实会清空目录（**只在临时目录里验证**）、
+显式 `'r'` 不会删、守卫能发现删除、写模式对象事后查不出。
+
+⚠️ **自检绝不碰游戏目录** —— 全部在 `tempfile.mkdtemp()` 里做。
+
 ## 与规范文档的对应关系
 
 `../开发规范与Prompt.md` 的 **§12「证据与复现」** 表格逐条列出了每个脚本

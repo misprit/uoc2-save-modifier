@@ -1,4 +1,9 @@
-"""U201（集成）：「单位后续还会登场几次」与**游戏自己的算法**逐单位对照。
+"""⚠️ **只读守卫**（2026-12-06 事故后新增）
+   本测试读**游戏安装目录**（游戏自己的 Campaign 代码 + 战役文档）⇒
+   跑前跑后对游戏目录做**快照比对**，不一致**立刻中止并报告**。
+   背景：本项目曾因构造游戏的 `SerializationDirectory(...)` 没传 `mode='r'`
+   （默认 `'w'` ⇒ 清空目录内容）而**永久删除**了 `west.usc` 的内容。
+U201（集成）：「单位后续还会登场几次」与**游戏自己的算法**逐单位对照。
 
 这是本功能的**验收判据**：
   我们算出的「单位后续还会登场几次」必须与游戏界面上那个
@@ -12,7 +17,7 @@
      ⇒ 游戏字节码能被随包 Python 直接加载；
   ② 游戏的 numpy 是 cp314 扩展 ⇒ 需 `os.add_dll_directory(游戏目录)`；
   ③ 游戏 exe 是 frozen ⇒ `init_paths()` 在 frozen 下 root_dir = exe 所在目录
-     （游戏根），非 frozen 会退化成 `lib\` **差一层**；
+     （游戏根），非 frozen 会退化成 lib\\ **差一层**；
      且 `_build_package_list` 靠 `STEAM_OWN` 判 DLC 所有权 ⇒
      **无 Steam 会话时所有游戏包都被跳过**，需手动补进 `paths._packages`。
 
@@ -34,8 +39,50 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
+# ---- 只读守卫（2026-12-06 事故后新增）----
+sys.path.insert(0, str(REPO / "docs" / "证据脚本"))
+from _guard import ReadonlyViolation, snapshot  # noqa: E402
+
 GAME_DIR = Path(r"D:\SteamLibrary\steamapps\common\Unity of Command 2")
 GAME_LIB = GAME_DIR / "lib"
+
+
+class ReadOnlyGameDirMixin:
+    """把「读游戏目录」的测试**类**纳入只读守卫。
+
+    ⚠️ 事故背景：构造游戏的 `SerializationDirectory(...)` 没传 `mode='r'`
+    （默认 `'w'` ⇒ `remove_and_create` ⇒ 清空目录内容且不可逆）
+    ⇒ 本类在每个用例**前后**对游戏目录做快照比对，
+    **一旦被改动就立刻失败并报告**。
+
+    ⚠️ 用 `addCleanup` 而不是 `tearDown` ⇒ 即使用例 `skipTest`
+    也会执行比对（快照已经取过了）。
+
+    ⚠️ `guard_target` 可被子类覆盖（便于在**临时目录**里自测本守卫），
+    默认是游戏安装目录。
+    """
+
+    #: 被守护的目录（默认游戏安装目录）
+    guard_target = GAME_DIR
+
+    def setUp(self):
+        self._game_snapshot = snapshot(str(self.guard_target))
+        self.addCleanup(self._assert_game_dir_unchanged)
+
+    def _assert_game_dir_unchanged(self):
+        after = snapshot(str(self.guard_target))
+        if after == self._game_snapshot:
+            return
+        before = self._game_snapshot
+        added = sorted(set(after["files"]) - set(before["files"]))
+        removed = sorted(set(before["files"]) - set(after["files"]))
+        changed = sorted(k for k in set(before["files"]) & set(after["files"])
+                         if before["files"][k] != after["files"][k])
+        raise AssertionError(
+            "⛔ 只读守卫触发：游戏目录被改动！\n"
+            "  新增 %d 个：%s\n  **删除 %d 个**：%s\n  修改 %d 个：%s"
+            % (len(added), added[:10], len(removed), removed[:10],
+               len(changed), changed[:10]))
 
 
 def _setup_game():
@@ -116,7 +163,7 @@ def _candidate_saves():
     return out
 
 
-class TestAgainstGameTruth(unittest.TestCase):
+class TestAgainstGameTruth(ReadOnlyGameDirMixin, unittest.TestCase):
     """我们的实现 vs 游戏自己的算法 —— 逐单位一致。"""
 
     @classmethod
@@ -182,7 +229,7 @@ class TestAgainstGameTruth(unittest.TestCase):
             self.skipTest("没有可对照的战役存档")
 
 
-class TestVariantSelectionAgainstGame(unittest.TestCase):
+class TestVariantSelectionAgainstGame(ReadOnlyGameDirMixin, unittest.TestCase):
     """变体判定 vs 游戏自己的 `_Segment.variant_to_play`。
 
     这是**扩展口径**的地基：变体选对 ⇒ 场景名册才取对

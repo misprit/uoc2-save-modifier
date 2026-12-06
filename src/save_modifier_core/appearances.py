@@ -386,7 +386,8 @@ def _load_yaml(path: Path) -> Any:
     if not path.is_file():
         return None
     try:
-        raw = io.open(path, "rb").read()
+        with io.open(path, "rb") as fh:
+            raw = fh.read()
     except OSError:
         return None
     try:

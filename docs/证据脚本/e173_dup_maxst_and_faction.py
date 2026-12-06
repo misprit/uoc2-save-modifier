@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
-"""E173: 「重复 max_st=7」专项排查 + 玩家阵营的权威来源
+"""
+⚠️ **只读守卫**（2026-12-06 事故后新增）
+   本脚本读**游戏安装目录** ⇒ 跑前跑后对游戏目录做**快照比对**
+   （文件数 + 总大小 + mtime），不一致**立刻中止并报告**。
+   背景：本项目曾因构造游戏的 `SerializationDirectory(...)` 没传 `mode='r'`
+   （默认 `'w'` ⇒ 清空目录内容）而**永久删除**了 `west.usc` 的内容。
+E173: 「重复 max_st=7」专项排查 + 玩家阵营的权威来源
 
 取证目标（两件事，都必须先定位机制再下结论）：
 
@@ -27,6 +33,11 @@ import os
 from collections import Counter
 
 import yaml
+# ---- 只读守卫（2026-12-06 事故后新增）：任何涉及游戏目录的读都必须经过它 ----
+import sys as _sys
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _guard import guard_readonly, snapshot  # noqa: E402
+
 
 GAME = r"D:\SteamLibrary\steamapps\common\Unity of Command 2"
 GAME_LIB = os.path.join(GAME, "lib")
@@ -112,6 +123,11 @@ def campaign_roots():
 
 
 def main():
+    """⚠️ 只读守卫：跑前跑后对**游戏安装目录**做快照比对，不一致立刻中止。"""
+    return guard_readonly([GAME], _main_inner)
+
+
+def _main_inner():
     P("=" * 96)
     P("[A1] entity_types/unit_types/*.yml 的重复键普查")
     P("=" * 96)

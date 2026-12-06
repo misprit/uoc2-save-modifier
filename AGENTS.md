@@ -93,6 +93,33 @@ python tools\ui_audit.py http://127.0.0.1:<端口>/?t=<token> 9401 "campaigns%2F
 - **真实存档不可写**：验证一律用副本（`tests/_fixtures.py` 的 `make_save`，
   或复制到 `.scratch/appdata/`）。玩家存档在 `%LOCALAPPDATA%\.uoc2\save`，**不要动**。
 
+## 6b. ⛔ 游戏安装目录 = 只读源（2026-12-06 事故后）
+
+> **本项目曾因违反本节而永久删除游戏数据。** 机制与证据见
+> `docs/开发上下文.md` §5.1dd 与 `docs/回合数修改-可行性研究.md` §34。
+
+- **游戏安装目录**（`D:\SteamLibrary\steamapps\common\Unity of Command 2`）
+  是**只读源**：任何探针 / 脚本都**不得**在其中创建、删除、改名任何东西。
+  需要写 ⇒ **先复制到 `.scratch/` 或临时副本**再操作。
+- **构造游戏的序列化对象必须显式传 `mode='r'`**：
+  `SerializationDirectory(location)` 默认 `mode='w'` ⇒
+  `remove_and_create` ⇒ win32 下 `os.renames(dir, dir+'_')` + `shutil.rmtree`
+  ⇒ **清空目录内容且不可逆**（目录只剩空壳）。
+  ⚠️ 实测：`SerializationDirectory.__init__` **不保存 `mode`** ⇒
+  **事后查不出**它是不是写模式 ⇒ 只能**构造时**强制。
+  用 `docs/证据脚本/_guard.py` 的 `read_only_dir()` / `ReadOnlySerializationDir`。
+- **调游戏 API 前先读它的实现**确认副作用 ——
+  **名字像只读不等于只读**（`SerializationDirectory` 就不）。
+- **探针必须自证只读**：跑前跑后对目标目录做**快照比对**
+  （文件数 + 总大小 + mtime），不一致**立刻中止并报告**。
+  用 `docs/证据脚本/_guard.py` 的 `guard_readonly([...], fn)`。
+- **不可逆动作**（删除 / 覆盖 / 改外部系统）**先说后果、等人点头**。
+  本项目删文件一律用 `rm -- "路径"` 走回收站，**且只允许工作区内的目标**。
+- **发现自己造成破坏**：**立刻停止、立刻报告、给出恢复路径**，
+  **不要继续推测他人**。
+- **没取证不要指认别的会话/项目** —— 指认前必须有工具调用记录 / 文件时间戳 /
+  进程证据；不足就只能写「疑似」并说明缺什么。
+
 ## 7. 本机环境事实（已实测，别再踩）
 
 - **编码**：系统 **ACP=65001**（2026-11-23 开了「Beta: 使用 Unicode UTF-8 提供全球语言支持」
