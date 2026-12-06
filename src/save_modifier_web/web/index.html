@@ -5380,7 +5380,8 @@ function rgSVG(front, g){
     let cls = "rge";
     if(!e.available) cls += " off";
     if(routeEdges[key]) cls += " on";
-    let tip = L2("{0} · {1}", esc(e.conference), rgKindCn(e.kind));
+    let tip = L2("{0} · {1}", esc(e.conference_text || e.conference),
+                 rgKindCn(e.kind));
     if(e.cost) tip += L2("（成本 {0}）", e.cost);
     if(!e.available) tip += L2("（不可选：{0}）", rgReasonCn(e.reason));
     paths += '<path class="' + cls + '" d="M' + x1 + ',' + y1

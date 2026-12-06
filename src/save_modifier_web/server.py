@@ -1847,6 +1847,7 @@ def api_route_graph(save_id: str) -> dict:
         except Exception:
             _pick = None
 
+        _lang = ui_language()
         fronts: dict[str, dict] = {}
         for front, g in graphs.items():
             segs = (ap._save_front_segments(save, front)
@@ -1875,6 +1876,22 @@ def api_route_graph(save_id: str) -> dict:
             item = dict(g)
             item["front_name"] = front_names.get(front, front)
             item["node_info"] = node_info
+            # 边的悬停提示不能显示会议底层键（`c_44_10`）⇒ 给「第 N 次会议」
+            # （内置索引的权威文本；英文界面走词表 `第{0}次会议 → Meeting {0}`）
+            _edges = []
+            for _e in (g.get("edges") or ()):
+                _row = dict(_e)
+                _txt = ""
+                try:
+                    _mtg = data.index.find_conference(
+                        cid, str(_e.get("conference") or ""))
+                    _txt = str(getattr(_mtg, "text", "") or "")
+                except Exception:
+                    _txt = ""
+                _row["conference_text"] = (tr_error(_txt, lang=_lang)
+                                           if _txt else "")
+                _edges.append(_row)
+            item["edges"] = _edges
             # 进度标记：已打过的段 / 正停在的段（界面要标「已打 / 现在」）
             _fd = ((main.get("in_state") or {}).get("fronts") or {}).get(front) or {}
             item["played"] = [str(x) for x in (_fd.get("played_segments") or ())]

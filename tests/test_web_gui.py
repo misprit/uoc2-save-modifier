@@ -1446,6 +1446,38 @@ class TestRouteApi(WebGuiTestBase):
                                  "显示名还是底层键：%r" % info["name"])
         self.assertTrue(named, "一个带名字的节点都没有（口径错了？）")
 
+    def test_route_graph_edges_use_conference_text(self):
+        """边的悬停提示不能是会议底层键（`c_44_10`）⇒ 必须是「第 N 次会议」。"""
+        import re
+        sid = self._save_id()
+        d = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        self.assertNotIn("error", d, d.get("error"))
+        raw_key = re.compile(r"^c_\d")
+        seen = 0
+        for fname, g in (d.get("fronts") or {}).items():
+            for e in g["edges"]:
+                self.assertIn("conference_text", e, "%s 的边缺 conference_text" % fname)
+                txt = e["conference_text"]
+                self.assertTrue(txt, "%s 的边 %s 没有会议文本" % (fname, e["conference"]))
+                self.assertFalse(raw_key.match(txt),
+                                 "还是底层键：%r" % txt)
+                seen += 1
+        self.assertTrue(seen, "一条边都没有？")
+
+        orig = server.ui_language
+        try:
+            server.ui_language = lambda: "en"
+            d_en = server.api_route_graph(sid)
+        finally:
+            server.ui_language = orig
+        cjk = re.compile(r"[\u4e00-\u9fff]")
+        texts = [e["conference_text"]
+                 for g in (d_en.get("fronts") or {}).values()
+                 for e in g["edges"]]
+        self.assertTrue(texts)
+        for t in texts:
+            self.assertFalse(cjk.search(t), "英文界面下会议名还是中文：%r" % t)
+
     def test_route_stats_counts_carry_display_names(self):
         """登场次数表的每一行要带单位显示名（不只是「单位 297」）。"""
         sid = self._save_id()
