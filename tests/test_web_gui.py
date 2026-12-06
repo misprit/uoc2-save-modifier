@@ -1404,6 +1404,116 @@ class TestRouteApi(WebGuiTestBase):
             self.assertIn("id", row)
             self.assertIn("count", row)
 
+    def _resolve_first_route(self, sid):
+        """点最远的终点（遇分叉选第一个）⇒ 返回 (front, 路线结果)。"""
+        g = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        fronts = g.get("fronts") or {}
+        front = sorted(fronts)[0]
+        graph = fronts[front]
+        targets = [n for n in graph["nodes"] if n != graph["start"]]
+        target = targets[-1]
+        choices = {}
+        r = None
+        for _ in range(12):
+            r = self.post("/api/route-resolve", {
+                "save_id": sid, "front": front, "target": target,
+                "choices": choices})
+            if r.get("complete"):
+                break
+            choices[r["pending"]["key"]] = r["pending"]["candidates"][0]["from"]
+        self.assertTrue(r and r.get("complete"), r)
+        return front, r
+
+    def test_route_graph_nodes_carry_display_names(self):
+        """节点要带**游戏内显示名**，不能只有段 id（底层键名）。"""
+        sid = self._save_id()
+        d = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        self.assertNotIn("error", d, d.get("error"))
+        named = 0
+        for fname, g in (d.get("fronts") or {}).items():
+            for node, info in (g.get("node_info") or {}).items():
+                self.assertIn("name", info, "%s/%s 缺 name" % (fname, node))
+                self.assertIn("name_key", info, "%s/%s 缺 name_key" % (fname, node))
+                if not info["name_key"]:
+                    continue
+                named += 1
+                self.assertTrue(info["name"],
+                                "%s/%s 有名字键 %s 却没解析出显示名"
+                                % (fname, node, info["name_key"]))
+                self.assertNotEqual(info["name"], info["name_key"],
+                                    "把本地化键原样当显示名了")
+                self.assertFalse(info["name"].startswith("id_plan_"),
+                                 "显示名还是底层键：%r" % info["name"])
+        self.assertTrue(named, "一个带名字的节点都没有（口径错了？）")
+
+    def test_route_stats_counts_carry_display_names(self):
+        """登场次数表的每一行要带单位显示名（不只是「单位 297」）。"""
+        sid = self._save_id()
+        front, r = self._resolve_first_route(sid)
+        st = self.post("/api/route-stats", {"save_id": sid,
+                                            "routes": {front: r}})
+        self.assertNotIn("error", st, st.get("error"))
+        named = 0
+        for row in st["counts"]:
+            self.assertIn("name", row)
+            if not row["name"]:
+                continue                      # 允许没名字（界面回落「单位 {id}」）
+            named += 1
+            self.assertFalse(row["name"].startswith("id_unit_name"),
+                             "把本地化键原样当显示名了：%r" % row["name"])
+            self.assertNotEqual(row["name"], str(row["id"]))
+        self.assertTrue(named, "一个带名字的单位都没有（口径错了？）")
+        for sk in st["skipped_segments"]:
+            self.assertIn("segment_name", sk)
+            self.assertIn("replaced_by_name", sk)
+
+    def test_route_names_follow_ui_language(self):
+        """中英双语：切到英文界面，段名与单位名都要换成游戏的英文资源。"""
+        import re
+        sid = self._save_id()
+        front, r = self._resolve_first_route(sid)
+        payload = {"save_id": sid, "routes": {front: r}}
+
+        orig = server.ui_language
+        try:
+            server.ui_language = lambda: "chi"
+            g_zh = server.api_route_graph(sid)
+            st_zh = server.api_route_stats(payload)
+            server.ui_language = lambda: "en"
+            g_en = server.api_route_graph(sid)
+            st_en = server.api_route_stats(payload)
+        finally:
+            server.ui_language = orig
+
+        cjk = re.compile(r"[\u4e00-\u9fff]")
+
+        def seg_names(g):
+            out = {}
+            for fname, gg in (g.get("fronts") or {}).items():
+                for node, info in (gg.get("node_info") or {}).items():
+                    if info.get("name"):
+                        out[(fname, node)] = info["name"]
+            return out
+
+        zh, en = seg_names(g_zh), seg_names(g_en)
+        self.assertTrue(zh and en, "中英任一侧没取到段名")
+        self.assertEqual(set(zh), set(en))
+        for k in zh:
+            self.assertFalse(cjk.search(en[k]),
+                             "英文界面下段名还是中文：%r" % en[k])
+        self.assertTrue(any(zh[k] != en[k] for k in zh),
+                        "中英段名完全一样 ⇒ 根本没跟着语言走")
+
+        zh_u = {row["id"]: row["name"] for row in st_zh["counts"] if row["name"]}
+        en_u = {row["id"]: row["name"] for row in st_en["counts"] if row["name"]}
+        self.assertTrue(zh_u and en_u, "中英任一侧没取到单位名")
+        self.assertEqual(set(zh_u), set(en_u))
+        for uid in zh_u:
+            self.assertFalse(cjk.search(en_u[uid]),
+                             "英文界面下单位名还是中文：%r" % en_u[uid])
+        self.assertTrue(any(zh_u[u] != en_u[u] for u in zh_u),
+                        "中英单位名完全一样 ⇒ 根本没跟着语言走")
+
     def test_route_resolve_rejects_bad_input(self):
         """缺 front / target ⇒ 400（不是 500）。"""
         import urllib.error

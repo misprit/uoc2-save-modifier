@@ -5289,6 +5289,13 @@ function rgFit(s, maxPx, fontPx, asciiEm){
   return out;
 }
 
+/* 段 id → 游戏内显示名（服务端已按界面语言本地化）；查不到就回落段 id */
+function rgNodeName(front, node){
+  const g = RG.fronts[front] || {};
+  const info = (g.node_info || {})[node] || {};
+  return info.name || node;
+}
+
 function rgReasonCn(reason){
   if(reason === "segment") return L("段门槛没过");
   if(reason === "not_offered") return L("游戏不提供（同轨有更靠后的免费分支）");
@@ -5398,10 +5405,12 @@ function rgSVG(front, g){
     if(RG.targetFront === front && RG.target === n) cls += " target";
     if(cand[n]) cls += " cand";
     if(allOff) cls += " off";
+    const title = info.name || n;   /* 段名；段 id 留在悬停提示里 */
     boxes += '<g class="' + cls + '" transform="translate(' + p.x + ',' + p.y + ')"'
       + ' onclick="rgPick(' + jsq(front) + ',' + jsq(n) + ')">'
+      + '<title>' + esc(info.name ? info.name + " · " + n : n) + '</title>'
       + '<rect width="' + RG_NODE_W + '" height="' + RG_NODE_H + '" rx="6"></rect>'
-      + '<text class="t1" x="8" y="17">' + esc(rgFit(n, RG_NODE_W - 14, 11, 0.6)) + '</text>'
+      + '<text class="t1" x="8" y="17">' + esc(rgFit(title, RG_NODE_W - 14, 11, 0.6)) + '</text>'
       + '<text class="t2" x="8" y="33">' + esc(rgFit(scenes || "—", RG_NODE_W - 14, 10, 0.55)) + '</text>'
       + '</g>';
   });
@@ -5427,8 +5436,11 @@ function rgSelHTML(){
   }
   return '<div class="rgsel">' + keys.map(function(f){
     const r = RG.routes[f] || {};
+    const segs = (r.route || []).map(String);
+    const names = segs.map(function(n){ return rgNodeName(f, n); }).join(" → ");
     return '<div>' + L2("{0}：{1}", esc((RG.fronts[f] || {}).front_name || f),
-                        esc((r.route || []).join(" → ")))
+                        '<span title="' + esc(segs.join(" → ")) + '">'
+                        + esc(names) + '</span>')
       + '<span class="rgx" onclick="rgClear(' + jsq(f) + ')">'
       + L("清除") + '</span></div>';
   }).join("") + '</div>';
@@ -5446,12 +5458,14 @@ function rgStatsHTML(){
     names[u.id] = u.name_cn || u.name_brief || (L("单位 ") + u.id);
   });
   const rows = (st.counts || []).map(function(r){
-    return '<tr><td>' + esc(names[r.id] || (L("单位 ") + r.id)) + '</td>'
+    return '<tr><td>' + esc(r.name || names[r.id] || (L("单位 ") + r.id)) + '</td>'
       + '<td class="dim">' + r.id + '</td>'
       + '<td class="n">' + r.count + '</td></tr>';
   }).join("");
   const skipped = (st.skipped_segments || []).map(function(x){
-    return L2("跳关：{0}（选了分支 {1}）", esc(x.segment), esc(x.replaced_by));
+    return '<span title="' + esc(x.segment + " → " + x.replaced_by) + '">'
+      + L2("跳关：{0}（选了分支 {1}）", esc(x.segment_name || x.segment),
+          esc(x.replaced_by_name || x.replaced_by)) + '</span>';
   }).join("；");
   return '<div class="rgstats">'
     + '<div class="storetitle">'

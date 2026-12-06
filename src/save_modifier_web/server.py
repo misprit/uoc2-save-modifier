@@ -1777,6 +1777,44 @@ def _route_front_names(data, cid: str) -> dict:
     return out
 
 
+#: 战役级「单位 id → 名字键」的进程内缓存（键 = 战役目录）
+#:
+#: ⚠️ 扫 44 个 `units.yml` 实测 0.13 s，而 route-stats 每次换路线都要调 ⇒ 必须缓存。
+_UNIT_NAME_KEYS: dict = {}
+
+
+def _unit_name_keys(save, cdir) -> dict:
+    """「单位 id → 名字键」：存档三层优先，游戏包场景名册回落（按战役缓存）。"""
+    from save_modifier_core import appearances as ap
+
+    keys = ap.save_unit_name_keys(save)
+    if cdir is not None:
+        ck = str(cdir)
+        pkg = _UNIT_NAME_KEYS.get(ck)
+        if pkg is None:
+            pkg = ap.campaign_unit_name_keys(cdir)
+            _UNIT_NAME_KEYS[ck] = pkg
+        for k, v in pkg.items():
+            keys.setdefault(k, v)
+    return keys
+
+
+def _display_name(pick, key) -> str:
+    """名字键 → 显示名（**绝不自己翻译**，规范 §5.7）。
+
+    查不到就返回**空串**（界面回落显示 id）；明文名（玩家自己改的 /
+    游戏直接给明文的）**原样返回** —— 它不是本地化键。
+    """
+    if not key:
+        return ""
+    key = str(key)
+    if pick is not None:
+        v = pick(key, "")
+        if v:
+            return v
+    return "" if key.startswith("id_") else key
+
+
 def api_route_graph(save_id: str) -> dict:
     """`GET /api/route-graph` —— 每条战线的路线路图（**只读**）。
 
@@ -1803,11 +1841,17 @@ def api_route_graph(save_id: str) -> dict:
             _tr2 = _tr_store(data_language())
         except Exception:
             _tr2 = None
+        _pick = None
+        try:
+            _pick = _name_lookup(data_language())
+        except Exception:
+            _pick = None
 
         fronts: dict[str, dict] = {}
         for front, g in graphs.items():
             segs = (ap._save_front_segments(save, front)
                     or (ap._front_segments(cdir, front) if cdir else {}))
+            seg_names = ap.segment_name_keys(save, cdir, front)
             node_info: dict[str, dict] = {}
             for node in g["nodes"]:
                 scenes = []
@@ -1824,7 +1868,10 @@ def api_route_graph(save_id: str) -> dict:
                             if _v:
                                 nm = _v
                         scenes.append({"id": sc, "name": nm})
-                node_info[node] = {"scenes": scenes}
+                _key = seg_names.get(node, "")
+                node_info[node] = {"scenes": scenes,
+                                   "name": _display_name(_pick, _key),
+                                   "name_key": _key}
             item = dict(g)
             item["front_name"] = front_names.get(front, front)
             item["node_info"] = node_info
@@ -1870,6 +1917,7 @@ def api_route_stats(payload: dict) -> dict:
     选了分支 ⇒ 那场会议没走的主线段记进 `skipped_segments`（跳关标记）。
     """
     from save_modifier_core import CorePaths, open_save
+    from save_modifier_core import appearances as ap
     from save_modifier_core.appearances import future_appearances
 
     save_id = str(payload.get("save_id") or "")
@@ -1882,16 +1930,38 @@ def api_route_stats(payload: dict) -> dict:
     paths = CorePaths.discover()
     with open_save(_save_id_checked(save_id)) as save:
         rep = future_appearances(save, routes=routes)
-        counts = sorted(({"id": int(k), "count": int(v)}
+        cdir = (ap._find_campaign_dir(paths, rep.campaign_id)
+                if rep.campaign_id else None)
+        _pick = None
+        try:
+            _pick = _name_lookup(data_language())
+        except Exception:
+            _pick = None
+        ukeys = _unit_name_keys(save, cdir)
+        seg_keys: dict = {}
+        counts = sorted(({"id": int(k), "count": int(v),
+                          "name": _display_name(_pick, ukeys.get(int(k), ""))}
                          for k, v in (rep.counts or {}).items()),
                         key=lambda x: (-x["count"], x["id"]))
+        skipped = []
+        for x in rep.skipped_segments:
+            row = dict(x)
+            _f = str(row.get("front") or "")
+            if _f not in seg_keys:
+                seg_keys[_f] = ap.segment_name_keys(save, cdir, _f)
+            _sk = seg_keys[_f]
+            row["segment_name"] = _display_name(
+                _pick, _sk.get(str(row.get("segment") or ""), ""))
+            row["replaced_by_name"] = _display_name(
+                _pick, _sk.get(str(row.get("replaced_by") or ""), ""))
+            skipped.append(row)
         return _jsonable({
             "campaign_id": rep.campaign_id,
             "player_faction": rep.player_faction,
             "current_scenario": rep.current_scenario,
             "counts": counts,
             "scenarios": list(rep.scenarios),
-            "skipped_segments": [dict(x) for x in rep.skipped_segments],
+            "skipped_segments": skipped,
         })
 
 

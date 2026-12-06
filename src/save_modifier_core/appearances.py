@@ -1211,6 +1211,136 @@ def _scenario_roster_ids(campaign_dir: Path, scenario_id: str) -> set[int]:
     )
 
 
+# ---------------------------------------------------------------- 显示名
+#
+# 路线路图上要显示**游戏内显示名**（段名 / 单位名），不是底层键名。
+# 名字**绝不自己翻译**（规范 §5.7）⇒ 这里只产出**本地化键**，由显示层查 locale。
+
+def segment_name_keys(save, campaign_dir, front: str) -> dict[str, str]:
+    """某条战线各段的 `name_brief` 本地化键（**存档优先**、游戏包回落）。
+
+    ⚠️ 存档的 `document/` 才是玩家实际在用的战役文档（与 `_save_front_segments`
+    同理）⇒ 存档那份**覆盖**游戏包。返回「段 id → 本地化键」；
+    没有 `name_brief` 的段**不出现**（显示层回落显示段 id）。
+    """
+    out: dict[str, str] = {}
+    if campaign_dir is not None:
+        sdir = Path(campaign_dir) / "fronts" / front / "segments"
+        if sdir.is_dir():
+            try:
+                segs = sorted(p for p in sdir.iterdir() if p.is_dir())
+            except OSError:
+                segs = []
+            for s in segs:
+                d = _load_yaml(s / "data.yml")
+                if isinstance(d, Mapping) and d.get("name_brief"):
+                    out[s.name] = str(d["name_brief"])
+    getter = getattr(save, "read_yaml", None)
+    if not callable(getter):
+        return out
+    base = "document/fronts/%s/segments/" % front
+    for n in _save_entry_names(save):
+        if not n.startswith(base) or not n.endswith("/data.yml"):
+            continue
+        rest = n[len(base):-len("/data.yml")]
+        if "/" in rest:
+            continue
+        try:
+            d = getter(n)
+        except Exception:
+            continue
+        if isinstance(d, Mapping) and d.get("name_brief"):
+            out[rest] = str(d["name_brief"])
+    return out
+
+
+def _unit_name_key(entry) -> tuple[int, str] | None:
+    """一个名册条目 → (单位 id, `name_brief`)；没有就 None。
+
+    `units.yml` 的条目自己带 id/name_brief；`enroute_units.yml` 与
+    `prepositioned_assets.yml` 的名字在 `unit` 子对象里（且**常常没有**名字键）。
+    """
+    if not isinstance(entry, Mapping):
+        return None
+    for cand in (entry, entry.get("unit")):
+        if not isinstance(cand, Mapping):
+            continue
+        if cand.get("id") is None or not cand.get("name_brief"):
+            continue
+        try:
+            uid = int(cand["id"])
+        except (TypeError, ValueError):
+            continue
+        return uid, str(cand["name_brief"])
+    return None
+
+
+def _collect_unit_name_keys(entries, out: dict[int, str]) -> None:
+    """把一批名册条目的名字键收进 `out`（**先到先得**，不覆盖已有的）。"""
+    for e in (entries or ()):
+        kv = _unit_name_key(e)
+        if kv is not None:
+            out.setdefault(*kv)
+
+
+def save_unit_name_keys(save) -> dict[int, str]:
+    """存档里的「单位 id → `name_brief`」，按优先级三层（先到先得）：
+
+    1. 根 `units.yml` —— 玩家**当前**单位（玩家改过的名字写在这里）；
+    2. `document/units.yml` —— 战役文档里的**全部**单位（后续登场的单位
+       此刻不在根 `units.yml` 里 ⇒ 靠这一层）；
+    3. `document/scenarios/*` 的三个名册文件 —— 兜底。
+
+    ⚠️ 实测（west 战役）：`document/units.yml` 覆盖后续登场单位 **100%**，
+    且它的键比游戏包场景名册的更准（id=663 只有它那份键在中英都能取到）。
+    """
+    out: dict[int, str] = {}
+    ru = getattr(save, "root_units", None)
+    if callable(ru):
+        try:
+            _collect_unit_name_keys(ru(), out)
+        except Exception:
+            pass
+    getter = getattr(save, "read_yaml", None)
+    if not callable(getter):
+        return out
+    try:
+        _collect_unit_name_keys(getter("document/units.yml"), out)
+    except Exception:
+        pass
+    for n in _save_entry_names(save):
+        if not n.startswith("document/scenarios/"):
+            continue
+        if not (n.endswith("/units.yml") or n.endswith("/enroute_units.yml")
+                or n.endswith("/prepositioned_assets.yml")):
+            continue
+        try:
+            _collect_unit_name_keys(getter(n), out)
+        except Exception:
+            continue
+    return out
+
+
+def campaign_unit_name_keys(campaign_dir) -> dict[int, str]:
+    """游戏包里的「单位 id → `name_brief`」（场景名册，先到先得）。"""
+    out: dict[int, str] = {}
+    if campaign_dir is None:
+        return out
+    sd = Path(campaign_dir) / "scenarios"
+    if not sd.is_dir():
+        return out
+    try:
+        scs = sorted(p for p in sd.iterdir() if p.is_dir())
+    except OSError:
+        return out
+    for sc in scs:
+        for fn in ("units.yml", "enroute_units.yml", "prepositioned_assets.yml"):
+            p = sc / fn
+            if p.exists():
+                _collect_unit_name_keys(_load_yaml(p), out)
+    return out
+
+
 # ---------------------------------------------------------------- 顶层 API
 
 def future_appearances(save, paths=None, data=None, *,
