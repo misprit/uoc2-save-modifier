@@ -680,7 +680,35 @@ table.spec-tbl .spin{font-size:16px;padding:4px 9px;min-width:40px}
    现在改成：每一块**自己限高 + 自己滚**，页面整体回到「两屏左右」的量级。
    （`.scrollbox` 只包住**内容**，标题栏留在框外 ⇒ 标题永远看得见） */
 .scrollbox{overflow:auto}
-.scrollbox.routebox{max-height:230px}
+/* ---------------- 路线路图（玩家指定路线 · U208） ---------------- */
+.rg{padding:8px 10px 12px}
+.rgtabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.rgtab{padding:3px 10px;border:1px solid var(--border);border-radius:12px;
+  font-size:12px;cursor:pointer;background:var(--surface);color:var(--muted)}
+.rgtab.on{border-color:var(--accent);color:var(--accent-dark);font-weight:700}
+.rghint{font-size:11.5px;color:var(--muted);margin:2px 0 8px;line-height:1.5}
+.rgscroll{overflow:auto;max-height:330px;border:1px solid var(--border);
+  border-radius:6px;background:var(--surface-alt)}
+.rgsvg{display:block}
+.rgsvg .rge{fill:none;stroke:var(--border);stroke-width:2}
+.rgsvg .rge.off{stroke:var(--danger);stroke-dasharray:5 4}
+.rgsvg .rge.on{stroke:var(--accent);stroke-width:3.5}
+.rgsvg .rgn rect{fill:var(--surface);stroke:var(--border);stroke-width:1.5;
+  cursor:pointer}
+.rgsvg .rgn:hover rect{stroke:var(--accent)}
+.rgsvg .rgn.played rect{fill:var(--surface-alt)}
+.rgsvg .rgn.start rect{fill:var(--accent-light)}
+.rgsvg .rgn.off rect{stroke:var(--danger);stroke-dasharray:4 3}
+.rgsvg .rgn.on rect{stroke:var(--accent);stroke-width:2.5}
+.rgsvg .rgn.target rect{stroke:var(--accent-dark);stroke-width:3}
+.rgsvg .rgn.cand rect{stroke:var(--warn);stroke-width:3;stroke-dasharray:4 3}
+.rgsvg .rgn text{font-size:11px;fill:var(--text);pointer-events:none;
+  font-family:var(--mono)}
+.rgsvg .rgn .t2{fill:var(--muted);font-size:10px;font-family:inherit}
+.rgsel{margin-top:8px;font-size:12px;line-height:1.7}
+.rgsel .rgx{color:var(--accent-dark);cursor:pointer;margin-left:6px}
+.rgstats{margin-top:10px}
+.scrollbox.rgstatbox{max-height:260px}
 .scrollbox.rosterbox{max-height:380px}
 .scrollbox.storebox{max-height:250px}
 /* 滚动条：Windows/Edge 定制一下，别是那条细得看不见的默认条 */
@@ -4519,6 +4547,7 @@ function pageCampaign(w){
   /* ⚠️ `!CDETAIL_LOADING` —— 正在取的时候**别再取一次**（否则来回重取）。 */
   if(!CDETAIL && !CDETAIL_LOADING)
     loadCampaignDetail().then(()=>{ if(PAGE==="campaign") show("campaign"); });
+  ensureRouteGraph();          /* 路线路图（玩家指定路线） */
   const scenes = cp.available_scenes || [];
   const pos = L2(`<div class="cpos">
     <b>{0}</b>
@@ -4581,8 +4610,8 @@ function storeBox(){
   return '<div class="scrollbox storebox">' + conferenceStoreHTML() + '</div>';
 }
 function routeBox(){
-  /* 路线图：会议多、每场场景多的时候会被撑得很高 ⇒ 限高 + 自己滚 */
-  return '<div class="scrollbox routebox">' + routeHTML() + '</div>';
+  /* 路线路图（玩家指定路线）—— 图宽可能超框 ⇒ 框内自己滚 */
+  return rgHTML();
 }
 /* 给「真的装不下」的块加个 ↕ 提示（只加在溢出的块上，不多不少） */
 function markScrollable(root){
@@ -5172,6 +5201,7 @@ function invalidateCampaignDetail(){
   CDETAIL = null;
   CDETAIL_TOKEN++;
   CDETAIL_LOADING = false;
+  invalidateRouteGraph();     /* 路线路图也是这个存档的 ⇒ 一起作废 */
 }
 
 async function loadCampaignDetail(){
@@ -5205,6 +5235,332 @@ async function refreshUndoStack(){
   USTACK = null;
   await loadUndoStack();
   if(PAGE==="overview") show("overview");
+}
+
+/* ===================================================================
+   路线路图（玩家指定路线 · U208）
+   点终点 ⇒ 服务端倒推；同一终点多前驱 ⇒ 高亮候选前驱、点选二选一；
+   不可选分支保留在图上并标红；选定后按路线统计（登场次数 + 跳关标记）。
+   路线只在本次会话有效，**不写回存档**。
+   =================================================================== */
+let RG = null;          /* {sid, fronts, front, targetFront, target, choices, routes, pending, stats, loading, err} */
+let RG_TOKEN = 0;
+
+function invalidateRouteGraph(){ RG = null; RG_TOKEN++; }
+
+async function ensureRouteGraph(){
+  if(!VIEW) return;
+  const sid = VIEW._save_id;
+  if(RG && RG.sid === sid) return;
+  if(RG && RG.loading) return;
+  const token = ++RG_TOKEN;
+  RG = {sid:sid, fronts:{}, front:null, targetFront:null, target:null,
+        choices:{}, routes:{}, pending:null, stats:null, loading:true, err:null};
+  try{
+    const d = await api("/api/route-graph?save_id=" + encOnce(sid));
+    if(token !== RG_TOKEN) return;
+    if(d && d.error){ RG.err = d.error; }
+    else {
+      RG.fronts = (d && d.fronts) || {};
+      RG.front = Object.keys(RG.fronts).sort()[0] || null;
+    }
+  }catch(e){
+    if(token !== RG_TOKEN) return;
+    RG.err = String(e.message || e);
+  }finally{
+    if(token === RG_TOKEN){
+      RG.loading = false;
+      if(PAGE === "campaign") show("campaign");
+    }
+  }
+}
+
+/* SVG <text> 既不换行也不裁剪：按像素宽度截断，否则超宽文字压到相邻列
+   （实测 168px 框里放 26 个汉字 ≈ 260px）。CJK 记 1em，ASCII 记 asciiEm。 */
+function rgFit(s, maxPx, fontPx, asciiEm){
+  s = String(s == null ? "" : s);
+  const wide = fontPx, narrow = fontPx * asciiEm;
+  let w = 0, out = "";
+  for(const ch of s){
+    const cw = ch.codePointAt(0) > 0x2e7f ? wide : narrow;
+    if(w + cw > maxPx - wide) return out + "…";
+    w += cw; out += ch;
+  }
+  return out;
+}
+
+function rgReasonCn(reason){
+  if(reason === "segment") return L("段门槛没过");
+  if(reason === "not_offered") return L("游戏不提供（同轨有更靠后的免费分支）");
+  return L("token 门槛没过");
+}
+
+function rgKindCn(kind){
+  if(kind === "free") return L("免费分支");
+  if(kind === "paid") return L("付费分支");
+  return L("主线");
+}
+
+/* 布局：深度 = 从起点走过来的最少步数；同列按 nodes 里的出现顺序排 */
+function rgLayout(g){
+  const depth = {};
+  const nodes = (g.nodes || []).slice();
+  if(g.start !== null && g.start !== undefined) depth[g.start] = 0;
+  let changed = true, guard = 0;
+  while(changed && guard++ < 60){
+    changed = false;
+    (g.edges || []).forEach(function(e){
+      const f = e.from;
+      if(f === null || f === undefined){
+        if(depth[e.to] === undefined){ depth[e.to] = 0; changed = true; }
+        return;
+      }
+      if(depth[f] === undefined) return;
+      const d = depth[f] + 1;
+      if(depth[e.to] === undefined || d < depth[e.to]){
+        depth[e.to] = d; changed = true;
+      }
+    });
+  }
+  nodes.forEach(function(n){ if(depth[n] === undefined) depth[n] = 0; });
+  const cols = {};
+  nodes.forEach(function(n){ (cols[depth[n]] = cols[depth[n]] || []).push(n); });
+  return {depth:depth, cols:cols};
+}
+
+const RG_NODE_W = 168, RG_NODE_H = 46, RG_COL_W = 206, RG_ROW_H = 62, RG_PAD = 14;
+
+function rgPositions(g){
+  const L = rgLayout(g);
+  const pos = {};
+  const colKeys = Object.keys(L.cols).map(Number).sort(function(a,b){return a-b;});
+  let maxRow = 1;
+  colKeys.forEach(function(c){
+    L.cols[c].forEach(function(n, i){
+      pos[n] = {x:RG_PAD + c*RG_COL_W, y:RG_PAD + i*RG_ROW_H};
+    });
+    if(L.cols[c].length > maxRow) maxRow = L.cols[c].length;
+  });
+  const maxCol = colKeys.length ? colKeys[colKeys.length-1] : 0;
+  return {pos:pos,
+          width: RG_PAD*2 + maxCol*RG_COL_W + RG_NODE_W,
+          height: RG_PAD*2 + (maxRow-1)*RG_ROW_H + RG_NODE_H};
+}
+
+function rgSVG(front, g){
+  const P = rgPositions(g);
+  const route = RG.routes[front] || {};
+  const onRoute = {};
+  (route.route || []).forEach(function(n){ onRoute[n] = 1; });
+  const routeEdges = {};
+  (route.edges || []).forEach(function(e){
+    routeEdges[String(e.from) + ">" + String(e.to) + "@" + e.conf_index] = 1;
+  });
+  const pend = (RG.pending && RG.pending.front === front) ? RG.pending : null;
+  const cand = {};
+  if(pend) (pend.candidates || []).forEach(function(c){ cand[String(c.from)] = 1; });
+  const played = {};
+  (g.played || []).forEach(function(n){ played[n] = 1; });
+
+  let paths = "";
+  (g.edges || []).forEach(function(e){
+    const a = P.pos[e.from], b = P.pos[e.to];
+    if(!a || !b) return;
+    const x1 = a.x + RG_NODE_W, y1 = a.y + RG_NODE_H/2;
+    const x2 = b.x, y2 = b.y + RG_NODE_H/2;
+    const mx = (x1 + x2) / 2;
+    const key = String(e.from) + ">" + String(e.to) + "@" + e.conf_index;
+    let cls = "rge";
+    if(!e.available) cls += " off";
+    if(routeEdges[key]) cls += " on";
+    let tip = L2("{0} · {1}", esc(e.conference), rgKindCn(e.kind));
+    if(e.cost) tip += L2("（成本 {0}）", e.cost);
+    if(!e.available) tip += L2("（不可选：{0}）", rgReasonCn(e.reason));
+    paths += '<path class="' + cls + '" d="M' + x1 + ',' + y1
+      + ' C' + mx + ',' + y1 + ' ' + mx + ',' + y2 + ' ' + x2 + ',' + y2
+      + '"><title>' + tip + '</title></path>';
+  });
+
+  let boxes = "";
+  (g.nodes || []).forEach(function(n){
+    const p = P.pos[n];
+    if(!p) return;
+    const info = (g.node_info || {})[n] || {};
+    const scenes = (info.scenes || []).map(function(x){ return x.name || x.id; })
+                                        .join(" / ");
+    const incoming = (g.edges || []).filter(function(e){ return e.to === n; });
+    const allOff = incoming.length > 0
+      && incoming.every(function(e){ return !e.available; });
+    let cls = "rgn";
+    if(played[n]) cls += " played";
+    if(g.start === n) cls += " start";
+    if(onRoute[n]) cls += " on";
+    if(RG.targetFront === front && RG.target === n) cls += " target";
+    if(cand[n]) cls += " cand";
+    if(allOff) cls += " off";
+    boxes += '<g class="' + cls + '" transform="translate(' + p.x + ',' + p.y + ')"'
+      + ' onclick="rgPick(' + jsq(front) + ',' + jsq(n) + ')">'
+      + '<rect width="' + RG_NODE_W + '" height="' + RG_NODE_H + '" rx="6"></rect>'
+      + '<text class="t1" x="8" y="17">' + esc(rgFit(n, RG_NODE_W - 14, 11, 0.6)) + '</text>'
+      + '<text class="t2" x="8" y="33">' + esc(rgFit(scenes || "—", RG_NODE_W - 14, 10, 0.55)) + '</text>'
+      + '</g>';
+  });
+
+  return '<svg class="rgsvg" width="' + P.width + '" height="' + P.height
+    + '" viewBox="0 0 ' + P.width + ' ' + P.height + '">' + paths + boxes + '</svg>';
+}
+
+function rgTabsHTML(){
+  const names = Object.keys(RG.fronts).sort();
+  if(names.length < 2) return "";
+  return '<div class="rgtabs">' + names.map(function(f){
+    return '<div class="rgtab' + (f === RG.front ? " on" : "") + '"'
+      + ' onclick="rgFront(' + jsq(f) + ')">'
+      + esc(RG.fronts[f].front_name || f) + '</div>';
+  }).join("") + '</div>';
+}
+
+function rgSelHTML(){
+  const keys = Object.keys(RG.routes);
+  if(!keys.length){
+    return '<div class="rgsel dim">' + L("还没选路线：点图上的终点") + '</div>';
+  }
+  return '<div class="rgsel">' + keys.map(function(f){
+    const r = RG.routes[f] || {};
+    return '<div>' + L2("{0}：{1}", esc((RG.fronts[f] || {}).front_name || f),
+                        esc((r.route || []).join(" → ")))
+      + '<span class="rgx" onclick="rgClear(' + jsq(f) + ')">'
+      + L("清除") + '</span></div>';
+  }).join("") + '</div>';
+}
+
+function rgStatsHTML(){
+  const st = RG.stats;
+  if(!st) return "";
+  if(st.error){
+    return '<div class="rgstats"><div class="rghint">'
+      + L2("统计失败：{0}", esc(st.error)) + '</div></div>';
+  }
+  const names = {};
+  ((VIEW && VIEW.units) || []).forEach(function(u){
+    names[u.id] = u.name_cn || u.name_brief || (L("单位 ") + u.id);
+  });
+  const rows = (st.counts || []).map(function(r){
+    return '<tr><td>' + esc(names[r.id] || (L("单位 ") + r.id)) + '</td>'
+      + '<td class="dim">' + r.id + '</td>'
+      + '<td class="n">' + r.count + '</td></tr>';
+  }).join("");
+  const skipped = (st.skipped_segments || []).map(function(x){
+    return L2("跳关：{0}（选了分支 {1}）", esc(x.segment), esc(x.replaced_by));
+  }).join("；");
+  return '<div class="rgstats">'
+    + '<div class="storetitle">'
+    + L2("后续登场次数 · {0} 个单位", (st.counts || []).length) + '</div>'
+    + '<div class="scrollbox rgstatbox"><table class="rlist"><thead><tr><th>'
+    + L("单位") + '</th><th>' + L("id") + '</th><th>' + L("次数")
+    + '</th></tr></thead><tbody>'
+    + (rows || L('<tr><td colspan="3" class="dim">（没有单位）</td></tr>'))
+    + '</tbody></table></div>'
+    + (skipped ? '<div class="rghint" style="color:var(--warn)">' + skipped
+                + '</div>' : '')
+    + '</div>';
+}
+
+function rgFront(f){
+  if(!RG) return;
+  RG.front = f;
+  RG.pending = null;
+  if(PAGE === "campaign") show("campaign");
+}
+
+function rgClear(f){
+  if(!RG) return;
+  delete RG.routes[f];
+  RG.pending = null;
+  RG.target = null;
+  RG.targetFront = null;
+  RG.choices = {};
+  RG.stats = null;
+  if(PAGE === "campaign") show("campaign");
+}
+
+async function rgPick(front, node){
+  if(!RG || RG.loading) return;
+  const pend = RG.pending;
+  if(pend && pend.front === front
+     && (pend.candidates || []).some(function(c){ return String(c.from) === String(node); })){
+    RG.choices[pend.key] = node;          /* 分叉处二选一 */
+  } else {
+    /* 换终点 ⇒ 旧路线与旧统计立刻作废：否则进入分叉待定时，图上提示二选一，
+       下面却还挂着上一个终点的路线与登场次数。 */
+    delete RG.routes[front];
+    RG.pending = null;
+    RG.stats = null;
+    RG.front = front;
+    RG.targetFront = front;
+    RG.target = node;
+    RG.choices = {};
+  }
+  await rgResolve();
+}
+
+async function rgResolve(){
+  const front = RG.targetFront, target = RG.target;
+  if(!front || !target) return;
+  RG.loading = true;
+  if(PAGE === "campaign") show("campaign");
+  try{
+    const r = await post("/api/route-resolve",
+      {save_id:RG.sid, front:front, target:target, choices:RG.choices});
+    const d = r.data || {};
+    if(d.error){ RG.err = d.error; RG.pending = null; }
+    else if(d.complete){
+      RG.pending = null;
+      RG.routes[front] = d;
+      await rgStats();
+    } else if(d.pending){
+      RG.pending = {front:front, key:d.pending.key, segment:d.pending.segment,
+                    candidates:d.pending.candidates || []};
+    }
+  }catch(e){
+    RG.err = String(e.message || e);
+  }finally{
+    RG.loading = false;
+    if(PAGE === "campaign") show("campaign");
+  }
+}
+
+async function rgStats(){
+  const routes = {};
+  Object.keys(RG.routes).forEach(function(f){ routes[f] = RG.routes[f]; });
+  const r = await post("/api/route-stats", {save_id:RG.sid, routes:routes});
+  const d = r.data || {};
+  RG.stats = d.error ? {error:d.error} : d;
+}
+
+function rgHTML(){
+  if(!RG || (RG.loading && !Object.keys(RG.fronts).length)){
+    return '<div class="rg"><div class="rghint">' + L("正在读取路线图…")
+      + '</div></div>';
+  }
+  if(RG.err){
+    return '<div class="rg"><div class="rghint">'
+      + L2("路线图读取失败：{0}", esc(RG.err)) + '</div></div>';
+  }
+  const front = RG.front;
+  if(!front){
+    return '<div class="rg"><div class="rghint">'
+      + L("这个存档没有可用的战线路线图") + '</div></div>';
+  }
+  const g = RG.fronts[front];
+  let hint = L("点图上的终点，修改器倒推出整条路线；红色虚线是当前不可选的分支（仍可选）。");
+  if(RG.pending && RG.pending.front === front){
+    hint = L("这个终点有多个前驱：点高亮的候选前驱二选一。");
+  }
+  return '<div class="rg">' + rgTabsHTML()
+    + '<div class="rghint">' + hint + '</div>'
+    + '<div class="rgscroll">' + rgSVG(front, g) + '</div>'
+    + rgSelHTML() + rgStatsHTML() + '</div>';
 }
 
 /* ---------- 路线图 ---------- */

@@ -1766,6 +1766,135 @@ def _tr_value(v, lang: str | None = None):
 # ---------------------------------------------------------------- 战役页 / 撤销栈
 
 
+def _route_front_names(data, cid: str) -> dict:
+    """战线 id → 中文名（拿不到就留空，前端回落显示 id）。"""
+    out: dict[str, str] = {}
+    try:
+        for _f in data.fronts(cid):
+            out[_f] = data.front_name(_f, cid) or _f
+    except Exception:
+        out = {}
+    return out
+
+
+def api_route_graph(save_id: str) -> dict:
+    """`GET /api/route-graph` —— 每条战线的路线路图（**只读**）。
+
+    节点 = 段，边 = 一次推进；**不可选的分支也保留**（`available=false` +
+    `reason`），前端标红。节点另带 `node_info`（该段的场景名，本地化）。
+    """
+    from save_modifier_core import CorePaths, open_save
+    from save_modifier_core import appearances as ap
+    from save_modifier_core.routes import front_route_graphs
+
+    paths = CorePaths.discover()
+    with open_save(_save_id_checked(save_id)) as save:
+        main = save.root_main() or {}
+        cid = str(main.get("campaign_id") or "")
+        if not cid:
+            return {"error": "这个存档没有战役信息（独立场景？）"}
+        cdir = ap._find_campaign_dir(paths, cid)
+        graphs = front_route_graphs(save, paths=paths)
+        data = _campaign_data(paths)
+        front_names = _route_front_names(data, cid)
+
+        _tr2 = None
+        try:
+            _tr2 = _tr_store(data_language())
+        except Exception:
+            _tr2 = None
+
+        fronts: dict[str, dict] = {}
+        for front, g in graphs.items():
+            segs = (ap._save_front_segments(save, front)
+                    or (ap._front_segments(cdir, front) if cdir else {}))
+            node_info: dict[str, dict] = {}
+            for node in g["nodes"]:
+                scenes = []
+                seen = set()
+                for step in (segs.get(node) or ()):
+                    for sc in (step or ()):
+                        sc = str(sc)
+                        if not sc or sc in seen:
+                            continue
+                        seen.add(sc)
+                        nm = sc
+                        if _tr2 is not None:
+                            _v = _localize_name(_tr2, cid, sid=sc)
+                            if _v:
+                                nm = _v
+                        scenes.append({"id": sc, "name": nm})
+                node_info[node] = {"scenes": scenes}
+            item = dict(g)
+            item["front_name"] = front_names.get(front, front)
+            item["node_info"] = node_info
+            # 进度标记：已打过的段 / 正停在的段（界面要标「已打 / 现在」）
+            _fd = ((main.get("in_state") or {}).get("fronts") or {}).get(front) or {}
+            item["played"] = [str(x) for x in (_fd.get("played_segments") or ())]
+            item["current"] = (str(_fd["segment"]) if _fd.get("segment") else None)
+            fronts[front] = item
+        return _jsonable({"campaign_id": cid, "fronts": fronts})
+
+
+def api_route_resolve(payload: dict) -> dict:
+    """`POST /api/route-resolve` —— 点**终点**后倒推整条路线。
+
+    同一终点多前驱时返回 `pending`（候选前驱），前端高亮让玩家二选一；
+    玩家选完带着 `choices` 再调一次。**不写回存档**。
+    """
+    from save_modifier_core import CorePaths, open_save
+    from save_modifier_core.routes import front_route_graphs, route_to
+
+    save_id = str(payload.get("save_id") or "")
+    front = str(payload.get("front") or "")
+    target = str(payload.get("target") or "")
+    choices = payload.get("choices") or {}
+    if not save_id or not front or not target:
+        raise ValueError("缺少 save_id / front / target")
+    if not isinstance(choices, dict):
+        raise ValueError("choices 必须是对象")
+
+    paths = CorePaths.discover()
+    with open_save(_save_id_checked(save_id)) as save:
+        graphs = front_route_graphs(save, paths=paths)
+        g = graphs.get(front)
+        if g is None:
+            return {"error": "这条战线没有路线图：%s" % front}
+        return _jsonable(route_to(g, target, choices=choices))
+
+
+def api_route_stats(payload: dict) -> dict:
+    """`POST /api/route-stats` —— 按**玩家选定路线**统计（只读，不写回存档）。
+
+    名册口径 = **基础名册**（与游戏历史线同口径，不做变体判定）；
+    选了分支 ⇒ 那场会议没走的主线段记进 `skipped_segments`（跳关标记）。
+    """
+    from save_modifier_core import CorePaths, open_save
+    from save_modifier_core.appearances import future_appearances
+
+    save_id = str(payload.get("save_id") or "")
+    routes = payload.get("routes") or {}
+    if not save_id:
+        raise ValueError("缺少 save_id")
+    if not isinstance(routes, dict):
+        raise ValueError("routes 必须是对象")
+
+    paths = CorePaths.discover()
+    with open_save(_save_id_checked(save_id)) as save:
+        rep = future_appearances(save, routes=routes)
+        counts = sorted(({"id": int(k), "count": int(v)}
+                         for k, v in (rep.counts or {}).items()),
+                        key=lambda x: (-x["count"], x["id"]))
+        return _jsonable({
+            "campaign_id": rep.campaign_id,
+            "player_faction": rep.player_faction,
+            "current_scenario": rep.current_scenario,
+            "counts": counts,
+            "scenarios": list(rep.scenarios),
+            "skipped_segments": [dict(x) for x in rep.skipped_segments],
+        })
+
+
 def api_campaign_detail(save_id: str) -> dict:
     """战役页的三块：**路线图** / **场景名册** / **这场会议的商店**。
 
@@ -2105,6 +2234,10 @@ class _Handler(BaseHTTPRequestHandler):
                     # 批量（一次算齐所有单位类型的候选池）
                     uts = (q.get("unit_types") or [""])[0]
                     self._json(api_pickers(sid, ut, uts))
+                elif path == "/api/route-graph":
+                    q = parse_qs(urlparse(self.path).query)
+                    sid = (q.get("save_id") or [""])[0]
+                    self._json(api_route_graph(sid))
                 elif path == "/api/campaign-detail":
                     q = parse_qs(urlparse(self.path).query)
                     sid = (q.get("save_id") or [""])[0]
@@ -2205,6 +2338,10 @@ class _Handler(BaseHTTPRequestHandler):
                 # v1.4.2：客户端说「我走了」（关窗 beacon）⇒ 立刻退出服务。
                 _CLIENT_GONE_AT[0] = time.time()
                 self._json({"ok": True})
+            elif path == "/api/route-resolve":
+                self._json(_jsonable(api_route_resolve(payload)))
+            elif path == "/api/route-stats":
+                self._json(_jsonable(api_route_stats(payload)))
             elif path == "/api/plan":
                 self._json(_jsonable(api_plan(payload)))
             elif path == "/api/commit":

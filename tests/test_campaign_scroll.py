@@ -11,7 +11,8 @@
 改之后：每个长块**自己限高 + 自己滚**，整页 ≈ 1450px（2 屏左右）。
 
 **守则（本文件盯着）**：
-① 三个长块都有上限，且**上限是有限值**（不许写回 `max-height:none`）；
+① 三个 `.scrollbox` 长块都有上限，且**上限是有限值**（不许写回 `max-height:none`）；
+   路线路图块用自己的 `.rgscroll` 限高 + 框内滚；
 ② 表格在框里滚 ⇒ 表头吸顶；
 ③ 真的溢出的块，标题栏上出现「↕」提示（没溢出的块**不许**出现）；
 ④ **词表一个字都不许动** —— `L2()` 的模板字面量就是词表 key，
@@ -50,8 +51,8 @@ class TestScrollBoxCss(CampaignScrollTestBase):
         self.assertIn(".scrollbox{overflow:auto}", self.html)
 
     def test_three_blocks_are_capped(self):
-        """三个长块各有上限。"""
-        for cls in ("routebox", "rosterbox", "storebox"):
+        """三个长块各有上限（名册 / 会议商店 / 登场次数表）。"""
+        for cls in ("rosterbox", "storebox", "rgstatbox"):
             self.assertRegex(self.html, r"\.scrollbox\.%s\{max-height:\d+px\}" % cls)
 
     def test_caps_are_finite_and_small(self):
@@ -61,6 +62,9 @@ class TestScrollBoxCss(CampaignScrollTestBase):
         for c in caps:
             self.assertGreater(int(c), 0)
             self.assertLessEqual(int(c), 420)
+        m = re.search(r"\.rgscroll\{overflow:auto;max-height:(\d+)px", self.html)
+        self.assertIsNotNone(m, "路线路图块也要限高 + 框内滚动")
+        self.assertLessEqual(int(m.group(1)), 420)
 
     def test_scrollbar_is_styled(self):
         """Windows/Edge 上默认滚动条太细 ⇒ 定制一下。"""
@@ -82,9 +86,11 @@ class TestCampaignBlocksAreWrapped(CampaignScrollTestBase):
     """三个长块真的被包起来了。"""
 
     def test_route_is_wrapped(self):
+        """路线路图块自己限高 + 框内滚（`.rgscroll`）。"""
         body = self.slice("function routeBox", "function markScrollable")
-        self.assertIn('<div class="scrollbox routebox">', body)
-        self.assertIn("routeHTML()", body)
+        self.assertIn("rgHTML()", body)
+        graph = self.slice("function rgHTML", "/* ---------- 路线图 ---------- */")
+        self.assertIn('<div class="rgscroll">', graph)
 
     def test_store_is_wrapped(self):
         body = self.slice("function storeBox", "function routeBox")

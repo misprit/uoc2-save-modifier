@@ -1322,6 +1322,97 @@ class TestWriteConfirmGate(WebGuiTestBase):
         self.assertEqual(os.path.getmtime(self.copy), self.before)
 
 
+class TestRouteApi(WebGuiTestBase):
+    """路线路图（玩家指定路线）的三个**只读**接口。"""
+
+    def post(self, path, body):
+        import json
+        import urllib.request
+        req = urllib.request.Request(
+            self.url(path),
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json",
+                     "X-Token": server._Handler.token},
+            method="POST")
+        return json.loads(urllib.request.urlopen(req, timeout=60)
+                          .read().decode("utf-8"))
+
+    def _save_id(self):
+        from save_modifier_core.campaigns import default_campaign_index
+        idx = default_campaign_index()
+
+        def _has_route(info):
+            cid = info.campaign_id
+            if not (info.is_primary and cid):
+                return False
+            return any(idx.conferences(cid, r) for r in idx.routes(cid))
+
+        return pick_save(_has_route, reason="本机没有带路线图的战役存档").save_id
+
+    def test_route_graph_shape(self):
+        sid = self._save_id()
+        d = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        self.assertNotIn("error", d, d.get("error"))
+        fronts = d.get("fronts") or {}
+        self.assertTrue(fronts, "没有任何战线的路线图")
+        for name, g in fronts.items():
+            self.assertIn("conferences", g, name)
+            self.assertIn("nodes", g, name)
+            self.assertIn("edges", g, name)
+            self.assertIn("node_info", g, name)
+            for e in g["edges"]:
+                for k in ("conference", "conf_index", "from", "to", "kind",
+                          "cost", "available", "reason"):
+                    self.assertIn(k, e, "%s 的边缺字段 %s" % (name, k))
+                self.assertIn(e["kind"], ("default", "free", "paid"))
+                if not e["available"]:
+                    self.assertIn(e["reason"],
+                                  ("token", "segment", "not_offered"))
+
+    def test_route_resolve_then_stats(self):
+        """点终点 ⇒ 倒推（遇分叉选第一个）⇒ 按路线统计。"""
+        sid = self._save_id()
+        g = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        fronts = g.get("fronts") or {}
+        self.assertTrue(fronts)
+        front = sorted(fronts)[0]
+        graph = fronts[front]
+        targets = [n for n in graph["nodes"] if n != graph["start"]]
+        self.assertTrue(targets, "这条战线没有可选终点")
+        target = targets[-1]
+
+        choices = {}
+        r = None
+        for _ in range(12):
+            r = self.post("/api/route-resolve", {
+                "save_id": sid, "front": front, "target": target,
+                "choices": choices})
+            self.assertIsNone(r.get("error"), r.get("error"))
+            if r.get("complete"):
+                break
+            self.assertTrue(r.get("pending"), r)
+            choices[r["pending"]["key"]] = r["pending"]["candidates"][0]["from"]
+        self.assertTrue(r and r.get("complete"), r)
+        self.assertEqual(r["route"][-1], target)
+
+        st = self.post("/api/route-stats", {"save_id": sid,
+                                            "routes": {front: r}})
+        self.assertNotIn("error", st, st.get("error"))
+        self.assertIsInstance(st.get("counts"), list)
+        self.assertIsInstance(st.get("skipped_segments"), list)
+        for row in st["counts"]:
+            self.assertIn("id", row)
+            self.assertIn("count", row)
+
+    def test_route_resolve_rejects_bad_input(self):
+        """缺 front / target ⇒ 400（不是 500）。"""
+        import urllib.error
+        sid = self._save_id()
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.post("/api/route-resolve", {"save_id": sid})
+        self.assertEqual(cm.exception.code, 400)
+
+
 class TestFrontendGateExists(unittest.TestCase):
     """U40：前端**必须**先 plan 再写盘（闸门不能被绕过）。"""
 

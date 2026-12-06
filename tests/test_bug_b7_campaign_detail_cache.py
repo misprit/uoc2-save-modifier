@@ -103,6 +103,8 @@ var CALLS = [];
 var VIEWS = {};
 var DETAILS = {};
 var SHOWN = [];
+var RG = null;
+var RG_TOKEN = 0;
 
 function encOnce(s){ return encodeURIComponent(String(s ?? "")); }
 async function api(path){
@@ -144,8 +146,8 @@ function specCn(t){ return String(t); }
 function specTex(t){ return "tex:" + String(t); }
 function surf(x){ return String(x); }
 `
-  + ["loadCampaignDetail", "invalidateCampaignDetail", "openSave",
-     "doSwitchSaveForce", "reallyApply", "doUndo",
+  + ["loadCampaignDetail", "invalidateCampaignDetail", "invalidateRouteGraph",
+     "openSave", "doSwitchSaveForce", "reallyApply", "doUndo",
      "ruinSceneIds", "ruinIsCurrent", "rosterHTML", "ruinsBox"]
       .map(grab).join("\n");
 
@@ -167,6 +169,8 @@ Object.assign(ctx.DETAILS, cfg.details || {});
       await vm.runInContext('doUndo', ctx)();
     } else if (st.op === "setDetail") {
       ctx.DETAILS[st.sid] = st.detail;
+    } else if (st.op === "setRG") {
+      vm.runInContext('RG = ' + JSON.stringify(st.rg), ctx);
     } else if (st.op === "loadDetail") {
       /* 模拟「玩家打开战役页」⇒ 战役详情被取回来（旧写法就是在这里取的，
          而且**只取一次**，换存档也不重取 ⇒ 串数据）。 */
@@ -183,6 +187,7 @@ Object.assign(ctx.DETAILS, cfg.details || {});
     token: ctx.CDETAIL_TOKEN,
     roster: vm.runInContext('rosterHTML()', ctx),
     ruins: vm.runInContext('ruinsBox()', ctx),
+    rg: ctx.RG,
   };
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
@@ -306,6 +311,16 @@ class CampaignDetailCacheTest(unittest.TestCase):
         ]))
         self.assertIsNone(got["cdetail"],
                           "切换存档后旧的战役详情还留在缓存里")
+
+    def test_switching_saves_invalidates_the_route_graph(self):
+        """切换存档时路线路图也必须**作废**（不能留着旧存档的图与已选路线）。"""
+        got = _run(self._cfg([
+            {"op": "openSave", "sid": "saveA"},
+            {"op": "setRG", "rg": {"sid": "saveA", "fronts": {"f1": {}},
+                                   "routes": {"f1": {"route": ["s1"]}}}},
+            {"op": "doSwitchSaveForce"},
+        ]))
+        self.assertIsNone(got["rg"], "切换存档后旧的路线路图还留在界面上")
 
     # -------------------------------------------------- 写盘 / 撤销之后
 
