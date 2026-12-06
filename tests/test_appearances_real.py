@@ -163,6 +163,45 @@ def _candidate_saves():
     return out
 
 
+def _assert_matches_game(testcase, save_path: Path):
+    """我们的实现 vs 游戏真值 —— 逐单位必须一致（调用方提供 `testcase`）。"""
+    from save_modifier_core.appearances import future_appearances
+    from save_modifier_core import open_save
+
+    try:
+        truth, state = _game_truth(save_path)
+    except Exception:
+        testcase.skipTest("游戏读不了这个存档（可能不是战役存档）")
+    if not truth:
+        testcase.skipTest("这个存档算不出真值（战役已结束？）")
+
+    # 我们的实现（**只读存档与游戏包，不 import 游戏代码**）
+    try:
+        with open_save(str(save_path)) as save:
+            report = future_appearances(save)
+    except Exception as exc:
+        testcase.fail("我们的实现抛异常了：%r" % (exc,))
+
+    ours = {int(k): int(v) for k, v in report.counts.items()}
+    keys = set(truth) | set(ours)
+    diffs = [(k, truth.get(k), ours.get(k))
+             for k in sorted(keys) if truth.get(k) != ours.get(k)]
+    testcase.assertEqual(
+        diffs, [],
+        "存档 %s：与游戏真值不一致 %d 处（真值 %d 个单位 / 我们 %d 个）"
+        % (save_path.name, len(diffs), len(truth), len(ours)))
+
+
+def _campaign_id_of(save_path: Path):
+    """存档的 `campaign_id`（读不了 ⇒ None）。"""
+    from save_modifier_core import open_save
+    try:
+        with open_save(str(save_path)) as save:
+            return str((save.root_main() or {}).get("campaign_id") or "") or None
+    except Exception:
+        return None
+
+
 class TestAgainstGameTruth(ReadOnlyGameDirMixin, unittest.TestCase):
     """我们的实现 vs 游戏自己的算法 —— 逐单位一致。"""
 
@@ -175,31 +214,7 @@ class TestAgainstGameTruth(ReadOnlyGameDirMixin, unittest.TestCase):
             raise unittest.SkipTest("本机没有真实存档")
 
     def _check_one(self, save_path: Path):
-        from save_modifier_core.appearances import future_appearances
-        from save_modifier_core import open_save
-
-        try:
-            truth, state = _game_truth(save_path)
-        except Exception:
-            self.skipTest("游戏读不了这个存档（可能不是战役存档）")
-        if not truth:
-            self.skipTest("这个存档算不出真值（战役已结束？）")
-
-        # 我们的实现（**只读存档与游戏包，不 import 游戏代码**）
-        try:
-            with open_save(str(save_path)) as save:
-                report = future_appearances(save)
-        except Exception as exc:
-            self.fail("我们的实现抛异常了：%r" % (exc,))
-
-        ours = {int(k): int(v) for k, v in report.counts.items()}
-        keys = set(truth) | set(ours)
-        diffs = [(k, truth.get(k), ours.get(k))
-                 for k in sorted(keys) if truth.get(k) != ours.get(k)]
-        self.assertEqual(
-            diffs, [],
-            "存档 %s：与游戏真值不一致 %d 处（真值 %d 个单位 / 我们 %d 个）"
-            % (save_path.name, len(diffs), len(truth), len(ours)))
+        _assert_matches_game(self, save_path)
 
     def test_west_save_matches_game(self):
         """西线存档（`tester-overlord.usg` 等）—— 基准样本。"""
@@ -227,6 +242,42 @@ class TestAgainstGameTruth(ReadOnlyGameDirMixin, unittest.TestCase):
                 continue
         if checked == 0:
             self.skipTest("没有可对照的战役存档")
+
+
+class TestEverySaveAgainstGame(ReadOnlyGameDirMixin, unittest.TestCase):
+    """**全部**可读存档（战役存档 + `games/` + `Old Saves/`）逐个与游戏对拍。
+
+    ⚠️ 2026-12-06 新增的护栏：原 `test_all_campaign_saves_match_game` 只扫
+    `campaigns/` 目录，而 **DLC 战役存档在 `Old Saves/<战役>/` 下** ⇒
+    「升级传播」这条路径（只有 DLC 战役有 int→int 段级映射）**一直没被对拍覆盖**，
+    旧实现因此带着一个真 bug（把整条战线所有段的升级对都算进去）。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        if not (GAME_DIR / "lib" / "uoc2").is_dir():
+            raise unittest.SkipTest("本机没装游戏 ⇒ 无法取真值")
+        cls.candidates = _candidate_saves()
+        if not cls.candidates:
+            raise unittest.SkipTest("本机没有真实存档")
+
+    def test_every_readable_save_matches_game(self):
+        checked = 0
+        for p in self.candidates:
+            try:
+                with self.subTest(save=p.name, dir=p.parent.name):
+                    _assert_matches_game(self, p)
+                checked += 1
+            except unittest.SkipTest:
+                continue
+        if checked == 0:
+            self.skipTest("没有可对照的存档")
+        # 至少要覆盖到一个 DLC 战役，否则这条护栏等于没加
+        dlc = [p for p in self.candidates
+               if _campaign_id_of(p) not in ("west", "barbarossa", "stalingrad",
+                                             "france", "tutorial", None)]
+        if not dlc:
+            self.skipTest("本机没有 DLC 战役存档 ⇒ 升级传播仍无对拍覆盖")
 
 
 class TestVariantSelectionAgainstGame(ReadOnlyGameDirMixin, unittest.TestCase):

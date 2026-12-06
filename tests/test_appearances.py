@@ -165,6 +165,54 @@ class TestUnitUpgrades(unittest.TestCase):
         self.assertEqual(ap.unit_upgrade_pairs({1: "x", "y": 2}), [])
 
 
+class TestChainUpgradePairs(unittest.TestCase):
+    """升级对 = **路线上各段自己**的 int→int 对（游戏真值口径）。
+
+    依据 `Campaign._find_unit_appearances`（`campaign.py:736-739`）：
+      * 只遍历 `front.get_front_future_segments(front_data)`（**不含当前段**）
+        里**每一段自己**的 `get_unit_upgrades()`；
+      * `add_to_unit[from].add(to)` 是 **set** ⇒ 同一个 `(from, to)` 在多个段
+        出现只算一次；
+      * 但**同一个 `from` 映射到多个不同 `to`** 时，每个 `to` 都要算。
+
+    ⚠️ 2026-12-06 实测：旧实现取**整条战线所有段**的升级对（且用
+    `setdefault` 只留第一个 `to`），在 blitzkrieg 存档上与游戏差 4 个单位。
+    """
+
+    def test_only_segments_on_the_chain_count(self):
+        seg_types = {"s_past": {41: 281}, "s_future": {42: 282}}
+        self.assertEqual(ap.chain_upgrade_pairs(seg_types, ["s_future"]),
+                         [(42, 282)])
+
+    def test_same_from_different_to_are_all_kept(self):
+        """fox 战役真实数据：323→107（s_41_08_africa_B）与 323→33（s_42_07_africa）。"""
+        seg_types = {"s_a": {323: 107}, "s_b": {323: 33}}
+        self.assertEqual(ap.chain_upgrade_pairs(seg_types, ["s_a", "s_b"]),
+                         [(323, 107), (323, 33)])
+
+    def test_same_pair_in_two_segments_is_deduped(self):
+        seg_types = {"s_a": {41: 281}, "s_b": {41: 281}}
+        self.assertEqual(ap.chain_upgrade_pairs(seg_types, ["s_a", "s_b"]),
+                         [(41, 281)])
+
+    def test_non_int_pairs_are_ignored(self):
+        seg_types = {"s_a": {"ger_inf_39": "ger_inf_40", 98: "nz_arm_43"}}
+        self.assertEqual(ap.chain_upgrade_pairs(seg_types, ["s_a"]), [])
+
+    def test_missing_segment_is_skipped(self):
+        seg_types = {"s_a": {41: 281}}
+        self.assertEqual(ap.chain_upgrade_pairs(seg_types, ["s_a", "s_gone"]),
+                         [(41, 281)])
+
+    def test_order_follows_the_chain(self):
+        seg_types = {"s_a": {2: 20}, "s_b": {1: 10}}
+        self.assertEqual(ap.chain_upgrade_pairs(seg_types, ["s_b", "s_a"]),
+                         [(1, 10), (2, 20)])
+
+    def test_empty_chain(self):
+        self.assertEqual(ap.chain_upgrade_pairs({"s_a": {1: 2}}, []), [])
+
+
 class TestCountAppearances(unittest.TestCase):
     """核心计数（游戏 `_find_unit_appearances` 的语义）。"""
 

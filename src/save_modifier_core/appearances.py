@@ -69,6 +69,7 @@ __all__ = [
     "scenario_roster_ids",
     "scenarios_from_segments",
     "segment_chain",
+    "chain_upgrade_pairs",
     "select_variant",
     "tokens_list_2_dict",
     "unit_upgrade_pairs",
@@ -200,6 +201,32 @@ def unit_upgrade_pairs(mapping: Mapping[Any, Any] | None) -> list[tuple[int, int
     for frm, to in (mapping or {}).items():
         if isinstance(frm, int) and isinstance(to, int):
             out.append((frm, to))
+    return out
+
+
+def chain_upgrade_pairs(segment_unit_types: Mapping[str, Mapping[Any, Any] | None],
+                        chain: Iterable[str]) -> list[tuple[int, int]]:
+    """路线上**各段自己**的 int→int 升级对（去重、按路线顺序）。
+
+    游戏真值口径（`Campaign._find_unit_appearances`，`campaign.py:736-739`）：
+      * 只遍历 `front.get_front_future_segments(front_data)` 里**每一段自己**的
+        `get_unit_upgrades()` —— 不含当前段，也不含路线外的段；
+      * `add_to_unit[from].add(to)` 是 **set** ⇒ 同一个 `(from, to)` 在多个段
+        出现只算一次；
+      * 但**同一个 `from` 映射到多个不同 `to`** 时，每个 `to` 都要算。
+
+    ⚠️ 旧实现取的是**整条战线所有段**的升级对、且用 `setdefault` 只留第一个
+    `to` ⇒ 2026-12-06 实测在 blitzkrieg 存档上与游戏差 4 个单位
+    （41/42/43/44 游戏完全没有，我们多出来）。
+    """
+    out: list[tuple[int, int]] = []
+    seen: set[tuple[int, int]] = set()
+    table = segment_unit_types or {}
+    for seg in (chain or ()):
+        for pair in unit_upgrade_pairs(table.get(seg)):
+            if pair not in seen:
+                seen.add(pair)
+                out.append(pair)
     return out
 
 
@@ -556,21 +583,41 @@ def _front_segments(campaign_dir: Path, front: str) -> dict[str, list]:
     return out
 
 
-def _front_upgrades(campaign_dir: Path, front: str) -> dict[int, int]:
-    """某条战线的段级单位升级（`segments/*/unit_types.yml`）。"""
-    out: dict[int, int] = {}
+def _segment_unit_types(save, campaign_dir: Path, front: str) -> dict[str, Any]:
+    """某条战线**各段**的 `unit_types.yml`（**存档优先**、游戏包回落）。
+
+    ⚠️ 存档的 `document/` 才是玩家实际在用的战役文档（与 `_save_front_tracks`
+    同理）；游戏包只作回落。返回「段名 → 原始映射」，**不做** int→int 过滤
+    —— 过滤由 `chain_upgrade_pairs` 按路线做。
+    """
+    out: dict[str, Any] = {}
     sdir = campaign_dir / "fronts" / front / "segments"
-    if not sdir.is_dir():
-        return out
-    try:
-        segs = sorted(p for p in sdir.iterdir() if p.is_dir())
-    except OSError:
-        return out
-    for s in segs:
-        m = _load_yaml(s / "unit_types.yml")
-        if isinstance(m, Mapping):
-            for frm, to in unit_upgrade_pairs(m):
-                out.setdefault(frm, to)
+    if sdir.is_dir():
+        try:
+            segs = sorted(p for p in sdir.iterdir() if p.is_dir())
+        except OSError:
+            segs = []
+        for s in segs:
+            m = _load_yaml(s / "unit_types.yml")
+            if isinstance(m, Mapping):
+                out[s.name] = m
+
+    getter = getattr(save, "read_yaml", None)
+    if callable(getter):
+        base = "document/fronts/%s/segments/" % front
+        suffix = "/unit_types.yml"
+        for n in _save_entry_names(save):
+            if not n.startswith(base) or not n.endswith(suffix):
+                continue
+            rest = n[len(base):-len(suffix)]
+            if "/" in rest:
+                continue
+            try:
+                d = getter(n)
+            except Exception:
+                continue
+            if isinstance(d, Mapping):
+                out[rest] = d          # 存档那份覆盖游戏包
     return out
 
 
@@ -1059,14 +1106,15 @@ def future_appearances(save, paths=None, data=None, *,
                 if seg not in chain:
                     chain.append(seg)
 
-        # 段级升级（**只取未来段** —— 游戏 `get_front_future_segments`
-        # 不含当前段）
+        # 段级升级（**只取路线上的未来段** —— 游戏 `get_front_future_segments`
+        # 不含当前段，也不含路线外的段）
         future_only = [s for s in chain if s != cur_segment]
-        for seg in future_only:
-            for frm, to in _front_upgrades(campaign_dir, str(front)).items():
-                if (frm, to) not in seen_upgrade:
-                    seen_upgrade.add((frm, to))
-                    upgrade_pairs.append((frm, to))
+        for pair in chain_upgrade_pairs(
+                _segment_unit_types(save, campaign_dir, str(front)),
+                future_only):
+            if pair not in seen_upgrade:
+                seen_upgrade.add(pair)
+                upgrade_pairs.append(pair)
 
         # 变体表（该战线**所有**段，不只链上的）——
         # 变体判定要按场景找规则，规则分布在各段的 `required_tokens` 里
