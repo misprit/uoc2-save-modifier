@@ -779,5 +779,163 @@ class TestExtendedScope(unittest.TestCase):
             self.skipTest("本机存档里没有走到分支的战役（无法验证分支生效）")
 
 
+class TestRouteGraph(ReadOnlyGameDirMixin, unittest.TestCase):
+    """路线路图（玩家指定路线）—— 真实存档上的不变量。
+
+    判据（没有游戏真值：游戏只算历史线）：
+      R1 路线 = 历史线时，统计必须与历史线**逐单位一致**（`routes` 只是换链）；
+      R2 图上的**每个终点**都必须能倒推出完整路线（分叉处给选择即可）；
+      R3 历史线的段必须**都在图上**（图不能漏掉主线）；
+      R4 不可选的边必须带**原因**（`token` / `segment` / `not_offered`）；
+      R5 选了分支的路线 ⇒ `skipped_segments` 必须标出那场会议**没走**的主线段。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        if not (GAME_DIR / "lib" / "uoc2").is_dir():
+            raise unittest.SkipTest("本机没装游戏")
+        from tests._helpers import save_root
+        d = save_root() / "campaigns"
+        if not d.is_dir():
+            raise unittest.SkipTest("没有战役存档目录")
+        cls.saves = [p for p in sorted(d.glob("*.usg"))
+                     if "BACKUP" not in p.name]
+
+    @staticmethod
+    def _resolve(graph, target):
+        """倒推到走通（遇分叉选第一个候选）；返回路线或 None。"""
+        from save_modifier_core.routes import route_to
+        choices = {}
+        r = route_to(graph, target, choices=choices)
+        guard = 0
+        while not r["complete"] and r["pending"] and guard < 12:
+            choices[r["pending"]["key"]] = r["pending"]["candidates"][0]["from"]
+            r = route_to(graph, target, choices=choices)
+            guard += 1
+        return r if r["complete"] else None
+
+    def _each_front(self):
+        """逐存档逐战线产出 `(save, front, graph, tracks, start)`。"""
+        from save_modifier_core import open_save
+        from save_modifier_core.paths import CorePaths
+        from save_modifier_core.routes import front_route_graphs
+        import save_modifier_core.appearances as ap
+
+        paths = CorePaths.discover()
+        for p in self.saves:
+            try:
+                with open_save(str(p)) as save:
+                    graphs = front_route_graphs(save, paths=paths)
+                    main = save.root_main() or {}
+                    cid = str(main.get("campaign_id") or "")
+                    cdir = ap._find_campaign_dir(paths, cid)
+                    fronts = (main.get("in_state") or {}).get("fronts") or {}
+                    for front, g in graphs.items():
+                        tracks = (ap._save_front_tracks(save, front)
+                                  or ap._front_tracks(cdir, front))
+                        fd = fronts.get(front) or {}
+                        played = fd.get("played_segments") or []
+                        cur = fd.get("segment") or None
+                        start = (str(played[-1]) if played
+                                 else (str(cur) if cur else None))
+                        yield p, save, front, g, tracks, start
+            except Exception:
+                continue
+
+    def test_default_route_matches_history(self):
+        """R1：路线 = 历史线 ⇒ 统计与历史线逐单位一致。"""
+        from save_modifier_core.appearances import (future_appearances,
+                                                   segment_chain)
+        checked = 0
+        for p, save, front, g, tracks, start in self._each_front():
+            chain = segment_chain(tracks, start_segment=start)
+            base = future_appearances(save)
+            routed = future_appearances(save, routes={front: chain})
+            self.assertEqual(routed.counts, base.counts,
+                             "%s/%s：路线=历史线时统计变了" % (p.name, front))
+            self.assertEqual(list(routed.scenarios), list(base.scenarios))
+            self.assertEqual(routed.skipped_segments, ())
+            checked += 1
+        if checked == 0:
+            self.skipTest("没有可检查的存档/战线")
+
+    def test_every_endpoint_resolves(self):
+        """R2：每个终点都能倒推出完整路线。"""
+        from save_modifier_core.routes import route_to
+        checked = 0
+        for p, save, front, g, tracks, start in self._each_front():
+            for node in g["nodes"]:
+                if node == g["start"]:
+                    continue
+                r = self._resolve(g, node)
+                self.assertIsNotNone(
+                    r, "%s/%s：终点 %s 走不通" % (p.name, front, node))
+                self.assertEqual(r["route"][0], g["start"])
+                self.assertEqual(r["route"][-1], node)
+                # 路线上的边必须会议序号连续
+                idx = [e["conf_index"] for e in r["edges"]]
+                self.assertEqual(idx, list(range(idx[0], idx[0] + len(idx))))
+                checked += 1
+        if checked == 0:
+            self.skipTest("没有可检查的存档/战线")
+        _ = route_to
+
+    def test_history_chain_is_on_the_graph(self):
+        """R3：历史线的段都在图上。"""
+        from save_modifier_core.appearances import segment_chain
+        for p, save, front, g, tracks, start in self._each_front():
+            chain = segment_chain(tracks, start_segment=start)
+            for seg in chain:
+                self.assertIn(seg, g["nodes"],
+                              "%s/%s：历史线段 %s 不在图上"
+                              % (p.name, front, seg))
+
+    def test_blocked_edges_carry_a_reason(self):
+        """R4：不可选的边必须带原因。"""
+        from save_modifier_core.routes import (REASON_NOT_OFFERED,
+                                               REASON_SEGMENT, REASON_TOKEN)
+        allowed = {REASON_TOKEN, REASON_SEGMENT, REASON_NOT_OFFERED}
+        seen = set()
+        for p, save, front, g, tracks, start in self._each_front():
+            for e in g["edges"]:
+                if e["available"]:
+                    self.assertIsNone(e["reason"])
+                    continue
+                self.assertIn(e["reason"], allowed,
+                              "%s/%s：边 %s→%s 的原因 %r 不认识"
+                              % (p.name, front, e["from"], e["to"],
+                                 e["reason"]))
+                seen.add(e["reason"])
+        _ = seen
+
+    def test_branch_route_marks_the_skipped_default(self):
+        """R5：选了分支 ⇒ 那场会议的主线段记进 `skipped_segments`。"""
+        from save_modifier_core.appearances import future_appearances
+        found = 0
+        for p, save, front, g, tracks, start in self._each_front():
+            # 找一条**只能经分支**到达的终点
+            default_targets = {e["to"] for e in g["edges"]
+                               if e["kind"] == "default"}
+            branch_only = [n for n in g["nodes"]
+                           if n not in default_targets and n != g["start"]]
+            for node in branch_only:
+                r = self._resolve(g, node)
+                if r is None:
+                    continue
+                branch_edges = [e for e in r["edges"] if e["kind"] != "default"]
+                if not branch_edges:
+                    continue
+                rep = future_appearances(save, routes={front: r})
+                marked = {str(x["replaced_by"]) for x in rep.skipped_segments}
+                for e in branch_edges:
+                    self.assertIn(str(e["to"]), marked,
+                                  "%s/%s：选了分支 %s 却没标记跳关"
+                                  % (p.name, front, e["to"]))
+                found += 1
+                break
+        if found == 0:
+            self.skipTest("本机存档里没有只能经分支到达的终点")
+
+
 if __name__ == "__main__":
     unittest.main()
