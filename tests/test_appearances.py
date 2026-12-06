@@ -271,6 +271,234 @@ class TestUnitFaction(unittest.TestCase):
         self.assertIsNone(ap.faction_of_unit_type("no_such_type", {}))
 
 
+class TestBranchSegments(unittest.TestCase):
+    """分支段（`alternatives`）的收集。"""
+
+    def test_collects_alternative_segments(self):
+        tracks = {
+            "c_01": {"start": {"default_segment": "s_01", "alternatives": []}},
+            "c_02": {"s_01": {"default_segment": "s_02",
+                              "alternatives": [{"segment": "s_02_alt"}]}},
+        }
+        self.assertEqual(ap.branch_segments(tracks), ["s_02_alt"])
+
+    def test_dedupes(self):
+        tracks = {
+            "c_01": {"a": {"default_segment": "x",
+                           "alternatives": [{"segment": "alt"}]}},
+            "c_02": {"b": {"default_segment": "y",
+                           "alternatives": [{"segment": "alt"}]}},
+        }
+        self.assertEqual(ap.branch_segments(tracks), ["alt"])
+
+    def test_no_alternatives(self):
+        tracks = {"c_01": {"a": {"default_segment": "x", "alternatives": []}}}
+        self.assertEqual(ap.branch_segments(tracks), [])
+
+    def test_empty(self):
+        self.assertEqual(ap.branch_segments({}), [])
+
+
+class TestRosterSourcePreference(unittest.TestCase):
+    """名册数据源：**优先存档，回落游戏包**。
+
+    ⚠️ 2026-12-06 实测：本机 `_packages/.../west.usc` 被**兄弟项目
+       清空重建** ⇒ 只读游戏包会算出 **0** 个单位。
+    ⇒ 存档的 `document/scenarios/<场景>/` 才是**可靠来源**
+    （实测它与游戏包**逐字节相同**，且就是玩家存档里的实际配置）。
+
+    判据：存档里有 ⇒ 用存档的；存档里没有 ⇒ 用游戏包的。
+    """
+
+    def test_save_roster_wins_over_package(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            pkg = tmp / "pkg"
+            (pkg / "scenarios" / "s1").mkdir(parents=True)
+            import yaml
+            (pkg / "scenarios" / "s1" / "units.yml").write_text(
+                yaml.safe_dump([{"id": 999}]), encoding="utf-8")
+
+            class FakeSave:
+                def __init__(self, roster):
+                    self._roster = roster
+
+                def read_yaml(self, name, default=None):
+                    if name == "document/scenarios/s1/units.yml":
+                        return self._roster
+                    return default
+
+            got = ap.scenario_roster_ids(
+                FakeSave([{"id": 1}, {"id": 2}]), pkg, "s1")
+            self.assertEqual(got, {1, 2})
+
+    def test_falls_back_to_package(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            pkg = tmp / "pkg"
+            (pkg / "scenarios" / "s1").mkdir(parents=True)
+            import yaml
+            (pkg / "scenarios" / "s1" / "units.yml").write_text(
+                yaml.safe_dump([{"id": 999}]), encoding="utf-8")
+
+            class FakeSave:
+                def read_yaml(self, name, default=None):
+                    return default
+
+            got = ap.scenario_roster_ids(FakeSave(), pkg, "s1")
+            self.assertEqual(got, {999})
+
+
+class TestVariantRoster(unittest.TestCase):
+    """变体名册 = **基础 − 被删 + 变体新增**（游戏的补计机制）。
+
+    ⚠️ **用户提醒过**：「变体名册单位不应该下降很多…… 不能只看变体的
+       文件夹里有的文件」——
+       变体目录里**只有该变体特有的单位**，其余要从**基础**补进来。
+       实测 west 的 `bocage`：基础 63 条 ⇒ 变体 10~25 条；
+       只看变体文件夹 ⇒ 我方单位数从 32 掉到 9~15（**错的**）。
+
+    机制来源：游戏 `variant_serialization.pyc:44-56` 的字节码。
+    """
+
+    def _dirs(self, tmp, base_units, var_units, deleted):
+        import yaml
+        base = tmp / "base"
+        var = tmp / "var"
+        base.mkdir()
+        var.mkdir()
+        (base / "units.yml").write_text(
+            yaml.safe_dump(base_units, allow_unicode=True), encoding="utf-8")
+        (var / "units.yml").write_text(
+            yaml.safe_dump(var_units, allow_unicode=True), encoding="utf-8")
+        if deleted is not None:
+            (var / "deleted_entities.yml").write_text(
+                yaml.safe_dump(deleted, allow_unicode=True), encoding="utf-8")
+        return base, var
+
+    def test_base_units_are_merged_in(self):
+        """变体只有 2 个单位，但基础有 5 个 ⇒ 结果应有 5 个。"""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            base, var = self._dirs(
+                tmp,
+                [{"id": i} for i in range(1, 6)],
+                [{"id": 1}, {"id": 2}],
+                None)
+            got = ap.variant_roster_ids(base, var, None)
+            self.assertEqual(got, {1, 2, 3, 4, 5})
+
+    def test_deleted_units_are_removed(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            base, var = self._dirs(
+                tmp,
+                [{"id": i} for i in range(1, 6)],
+                [{"id": 1}, {"id": 2}],
+                {"units": [3, 4]})
+            got = ap.variant_roster_ids(base, var, {"units": [3, 4]})
+            self.assertEqual(got, {1, 2, 5})
+
+    def test_variant_only_units_are_added(self):
+        """变体**新增**的基础没有的单位 ⇒ 保留。"""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            base, var = self._dirs(
+                tmp,
+                [{"id": 1}],
+                [{"id": 1}, {"id": 99}],
+                None)
+            got = ap.variant_roster_ids(base, var, None)
+            self.assertEqual(got, {1, 99})
+
+    def test_missing_variant_file_falls_back_to_base(self):
+        """变体目录没有 `units.yml` ⇒ 全部用基础。"""
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            base = tmp / "base"
+            var = tmp / "var"
+            base.mkdir()
+            var.mkdir()
+            import yaml
+            (base / "units.yml").write_text(
+                yaml.safe_dump([{"id": 1}, {"id": 2}]), encoding="utf-8")
+            got = ap.variant_roster_ids(base, var, None)
+            self.assertEqual(got, {1, 2})
+
+
+class TestVariantSelection(unittest.TestCase):
+    """变体判定（游戏 `_Segment.variant_to_play` 的口径）。
+
+    ⚠️ 规则是**反汇编 + settrace 实测**定出来的，不是猜的：
+      * 候选规则 `tokens` = 「来源场景 → token 列表」；
+      * `fetched[k]` = 玩家在来源场景 k 下**全部**的 token
+        ∩ 该场景的**可用 token 集**（`_used_scenario_tokens[(场景, k)]`）
+        —— ⚠️ **不按候选规则过滤 token**；
+      * 命中条件：`候选规则 tokens == fetched`（**首个命中即返回**）；
+      * 全不命中 ⇒ `None`（游戏退回该场景的默认变体）。
+    实测：5 个战役 / 32 个存档 × 2 套输入 ⇒ **468/468 与游戏一致**。
+    """
+
+    def test_matches_when_player_has_exactly_the_rule_tokens(self):
+        needed = {("bocage", "caen"): {"overlord": ["caen"]}}
+        used = {("bocage", "overlord"): {"caen", "pegasus", "st_lo"}}
+        got = ap.select_variant(needed, used, "bocage",
+                                [("overlord", "caen")])
+        self.assertEqual(got, "caen")
+
+    def test_no_match_returns_none(self):
+        needed = {("bocage", "caen"): {"overlord": ["caen"]}}
+        used = {("bocage", "overlord"): {"caen", "pegasus", "st_lo"}}
+        # 玩家没有 overlord 场景的 token ⇒ fetched 为空 ⇒ 不匹配
+        self.assertIsNone(ap.select_variant(needed, used, "bocage", []))
+
+    def test_picks_the_rule_equal_to_player_tokens(self):
+        """玩家 token 全部命中时，命中**唯一**那条规则。"""
+        needed = {
+            ("bocage", "caen"): {"overlord": ["caen"]},
+            ("bocage", "caen_peg"): {"overlord": ["caen", "pegasus"]},
+            ("bocage", "st_lo_peg_caen"): {"overlord": ["caen", "pegasus",
+                                                       "st_lo"]},
+        }
+        used = {("bocage", "overlord"): {"caen", "pegasus", "st_lo"}}
+        got = ap.select_variant(needed, used, "bocage",
+                                [("overlord", "caen"), ("overlord", "pegasus"),
+                                 ("overlord", "st_lo")])
+        self.assertEqual(got, "st_lo_peg_caen")
+
+    def test_other_scenario_rules_are_ignored(self):
+        """别的场景的规则不参与。"""
+        needed = {
+            ("bocage", "caen"): {"overlord": ["caen"]},
+            ("normandy_breakout", "breakout"): {"bocage": ["breakout"]},
+        }
+        used = {("bocage", "overlord"): {"caen"}}
+        got = ap.select_variant(needed, used, "bocage",
+                                [("overlord", "caen")])
+        self.assertEqual(got, "caen")
+
+    def test_token_outside_used_set_is_excluded(self):
+        """玩家有但**该场景用不到**的 token 不计入 fetched。"""
+        needed = {("bocage", "caen"): {"overlord": ["caen"]}}
+        used = {("bocage", "overlord"): {"caen"}}
+        # 玩家还有 st_lo，但该场景的可用集里没有 ⇒ fetched 只有 caen
+        got = ap.select_variant(needed, used, "bocage",
+                                [("overlord", "caen"), ("overlord", "st_lo")])
+        self.assertEqual(got, "caen")
+
+
 class TestPublicSurface(unittest.TestCase):
     """模块的公开面（核心库 API 冻结表要同步）。"""
 
@@ -278,6 +506,8 @@ class TestPublicSurface(unittest.TestCase):
         for name in ("segment_chain", "roster_unit_ids", "unit_upgrade_pairs",
                      "count_appearances", "scenarios_from_segments",
                      "player_faction_of", "faction_of_unit_type",
+                     "tokens_list_2_dict", "select_variant", "branch_segments",
+                     "variant_roster_ids",
                      "AppearanceReport", "future_appearances"):
             self.assertTrue(hasattr(ap, name), name)
 

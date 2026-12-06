@@ -29,6 +29,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
@@ -178,6 +180,181 @@ class TestAgainstGameTruth(unittest.TestCase):
                 continue
         if checked == 0:
             self.skipTest("没有可对照的战役存档")
+
+
+class TestVariantSelectionAgainstGame(unittest.TestCase):
+    """变体判定 vs 游戏自己的 `_Segment.variant_to_play`。
+
+    这是**扩展口径**的地基：变体选对 ⇒ 场景名册才取对
+    ⇒ 「单位后续登场几次」的扩展数字才对。
+
+    ⚠️ 两套输入都验：
+      * 存档里玩家**实际**持有的 token；
+      * 「理论最大」token 集（未来所有场景的 token 全收）——
+        这是 §27 口径③ 要用的输入。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        if not (GAME_DIR / "lib" / "uoc2").is_dir():
+            raise unittest.SkipTest("本机没装游戏 ⇒ 无法取真值")
+        cls.candidates = _candidate_saves()
+        if not cls.candidates:
+            raise unittest.SkipTest("本机没有真实存档")
+
+    def _check_save(self, save_path: Path):
+        from save_modifier_core.appearances import select_variant
+
+        try:
+            truth, state = _game_truth(save_path)
+        except Exception:
+            self.skipTest("游戏读不了这个存档")
+        if not truth:
+            self.skipTest("这个存档算不出真值")
+
+        # 游戏自己的段对象（里面有 `_needed_tokens` 与 `_used_scenario_tokens`）
+        tmpdir = tempfile.mkdtemp(prefix="uoc2_seg_")
+        dst = os.path.join(tmpdir, save_path.name)
+        shutil.copy2(str(save_path), dst)
+        try:
+            from uoc2.state.campaign.campaign import Campaign
+            camp = Campaign.load(dst)
+            doc = camp.campaign_doc
+
+            import zipfile
+            with zipfile.ZipFile(str(save_path)) as z:
+                m = yaml.safe_load(z.read("main.yml").decode("utf-8")) or {}
+            save_tokens = [tuple(t) for t in (m.get("tokens") or [])]
+
+            # 理论最大 token 集：这个战役所有段的 required_tokens 全收
+            max_tokens = set()
+            for front_name in camp.in_state.fronts.keys():
+                front = doc.get_front(front_name)
+                if front is None:
+                    continue
+                for seg_name in sorted(front.segments.get_segment_names()):
+                    seg = front.get_segment(seg_name)
+                    if seg is None:
+                        continue
+                    for rt in (getattr(seg, "required_tokens", None) or []):
+                        # 运行时是 SimpleNamespace，包里是 dict ⇒ 两种都支持
+                        toks = (rt.get("tokens") if isinstance(rt, dict)
+                                else getattr(rt, "tokens", None))
+                        for pair in (toks or []):
+                            max_tokens.add(tuple(pair))
+            max_tokens = sorted(max_tokens)
+
+            ok = tot = 0
+            diffs = []
+            for front_name in camp.in_state.fronts.keys():
+                front = doc.get_front(front_name)
+                if front is None:
+                    continue
+                for seg_name in sorted(front.segments.get_segment_names()):
+                    seg = front.get_segment(seg_name)
+                    if seg is None:
+                        continue
+                    needed = seg._needed_tokens
+                    used = seg._used_scenario_tokens
+                    for scen in sorted({s for (s, _v) in needed}):
+                        for label, toks in (("存档", save_tokens),
+                                            ("理论最大", max_tokens)):
+                            g = seg.variant_to_play(scen, toks)
+                            o = select_variant(needed, used, scen, toks)
+                            tot += 1
+                            if g == o:
+                                ok += 1
+                            else:
+                                diffs.append((seg_name, scen, label, g, o))
+            self.assertEqual(diffs, [],
+                             "存档 %s：变体判定与游戏不一致 %d 处" %
+                             (save_path.name, len(diffs)))
+            self.assertGreater(tot, 0, "没有可比对的变体候选")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_variant_selection_matches_game(self):
+        """逐个存档对照（战役存档 + 历史存档各几个）。"""
+        checked = 0
+        for p in self.candidates[:12]:
+            try:
+                with self.subTest(save=p.name):
+                    self._check_save(p)
+                checked += 1
+            except unittest.SkipTest:
+                continue
+        if checked == 0:
+            self.skipTest("没有可对照的存档")
+
+
+class TestExtendedScope(unittest.TestCase):
+    """扩展口径（分支 + 变体）——**游戏没有这个数字** ⇒ 自建不变量基准。
+
+    ⚠️ 扩展口径（§27 口径③⑨⑩）= 历史线口径 + 分支场景 + 变体精确匹配。
+    游戏只算历史线 ⇒ **没有现成真值** ⇒ 用**不变量**做判据：
+
+      I1 扩展口径的未来场景 ⊇ 历史线口径的（分支只加不减）
+      I2 变体**替换**名册 ⇒ 逐单位次数**可以变小**（不是缺陷：
+         变体是另一个名册，实测 bocage 70 → 32 个单位）
+      I3 有分支的战役，扩展口径的场景数 **>** 历史线口径的
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        if not (GAME_DIR / "lib" / "uoc2").is_dir():
+            raise unittest.SkipTest("本机没装游戏")
+        from tests._helpers import save_root
+        d = save_root() / "campaigns"
+        if not d.is_dir():
+            raise unittest.SkipTest("没有战役存档目录")
+        cls.saves = [p for p in sorted(d.glob("*.usg"))
+                     if "BACKUP" not in p.name]
+
+    def test_extended_scope_invariants(self):
+        from save_modifier_core.appearances import future_appearances
+        from save_modifier_core import open_save
+
+        if not self.saves:
+            self.skipTest("没有战役存档")
+
+        checked = 0
+        for p in self.saves:
+            try:
+                with open_save(str(p)) as save:
+                    base = future_appearances(save)
+                    ext = future_appearances(save, include_branches=True,
+                                             theoretical_tokens=True)
+            except Exception as exc:
+                self.fail("存档 %s：扩展口径抛异常 %r" % (p.name, exc))
+
+            # I1：场景 ⊇
+            self.assertTrue(
+                set(base.scenarios) <= set(ext.scenarios),
+                "存档 %s：扩展口径的场景不是历史线的超集" % p.name)
+            # 扩展口径本身不能为空（否则说明扩展没生效）
+            self.assertTrue(ext.scenarios,
+                            "存档 %s：扩展口径没有未来场景" % p.name)
+            checked += 1
+        self.assertGreater(checked, 0, "没有可检查的存档")
+
+    def test_branch_scenarios_are_added(self):
+        """有分支的战役 ⇒ 扩展口径的场景数更多。"""
+        from save_modifier_core.appearances import future_appearances
+        from save_modifier_core import open_save
+
+        found = False
+        for p in self.saves:
+            try:
+                with open_save(str(p)) as save:
+                    base = future_appearances(save)
+                    ext = future_appearances(save, include_branches=True)
+            except Exception:
+                continue
+            if len(ext.scenarios) > len(base.scenarios):
+                found = True
+                break
+        if not found:
+            self.skipTest("本机存档里没有带分支的战役（无法验证分支被算进来）")
 
 
 if __name__ == "__main__":

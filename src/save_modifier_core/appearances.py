@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import io
 import os
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -59,14 +60,20 @@ from . import yamlio
 
 __all__ = [
     "AppearanceReport",
+    "branch_segments",
     "count_appearances",
     "faction_of_unit_type",
     "future_appearances",
     "player_faction_of",
     "roster_unit_ids",
+    "scenario_roster_ids",
     "scenarios_from_segments",
     "segment_chain",
+    "select_variant",
+    "tokens_list_2_dict",
     "unit_upgrade_pairs",
+    "variant_roster_ids",
+    "variant_roster_ids_from_save",
 ]
 
 
@@ -227,6 +234,94 @@ def count_appearances(scenario_units: Mapping[str, Iterable[int]],
     return counts
 
 
+def branch_segments(tracks: Mapping[str, Mapping[str, Any]],
+                    start_segment: str | None = None) -> list[str]:
+    """沿**分支**（`alternatives`）走出来的段名序列（扩展口径用）。
+
+    `tracks` 的结构同 `segment_chain`（轨道键 = 前一段）。
+
+    ⚠️ 分支的推进规则与主线**不同**：
+    主线走 `tracks[prev].default_segment`；
+    分支走 `tracks[prev].alternatives[i].segment` —— 而 `alternatives`
+    是**付费分支**（`cost` 50 声望等）。
+
+    本函数按「**每个轨道的所有 alternatives**」收集段名（去重、保持出现顺序），
+    **不判断可达性**（成本/完整付费链的判定是步骤 2 的后续工作）——
+    ⇒ 它给出的是「**所有可能的分支段**」这个**上界**。
+
+    ⚠️ 口径提醒（§27 口径⑥）：**成本不作为门槛** ⇒ 所有分支都算可能；
+       口径⑤「有效走法 = 完整付费链」⇒ 一条分支链若中间缺一环，
+       它的**后续**就不该算 —— 这一层留待步骤 2 的后续小步实现。
+    """
+    out: list[str] = []
+    for _conf, track_map in (tracks or {}).items():
+        for _tk, tv in (track_map or {}).items():
+            for alt in ((tv or {}).get("alternatives") or []):
+                seg = (alt or {}).get("segment")
+                if seg and seg not in out:
+                    out.append(str(seg))
+    return out
+
+
+def tokens_list_2_dict(tokens: Iterable[Any] | None) -> dict[str, list[str]]:
+    """「(来源场景, token) 列表」→「来源场景 → 排序后的 token 列表」。
+
+    游戏 `_tokens_list_2_dict`（`segments.pyc:15`）的等价实现。
+    """
+    nt: dict[str, list[str]] = defaultdict(list)
+    for pair in (tokens or ()):
+        try:
+            s, t = pair
+        except (TypeError, ValueError):
+            continue
+        nt[str(s)].append(str(t))
+    return {k: sorted(v) for k, v in nt.items()}
+
+
+def select_variant(needed_tokens: Mapping[Any, Mapping[str, Any]],
+                   used_scenario_tokens: Mapping[Any, Any],
+                   scenario: str,
+                   campaign_tokens: Iterable[Any] | None) -> Any:
+    """选一个场景该用的**变体**（游戏 `_Segment.variant_to_play` 的口径）。
+
+    ⚠️ 规则是**反汇编 + settrace 实测**定出来的（不是猜的）：
+
+    ```
+    c_tokens = tokens_list_2_dict(campaign_tokens)   # 玩家 token 按来源分组
+    for (s, v), tokens in needed_tokens.items():     # tokens = 候选规则
+        if s != scenario: continue
+        fetched = {k: sorted(t for t in vs if t in used[(scenario, k)])
+                   for k, vs in c_tokens.items() if k in tokens}
+        if tokens == fetched:
+            return v                                # 首个命中即返回
+    return None                                     # 全不命中
+    ```
+
+    * `needed_tokens` = 「(场景, 变体) → 候选规则（来源场景 → token 列表）」；
+    * `used_scenario_tokens` = 「(场景, 来源场景) → 该场景可用的 token 集」；
+    * ⚠️ **`fetched` 不按候选规则过滤 token** —— 只按「玩家持有 ∩ 场景可用」；
+    * ⚠️ 命中条件是**整个分组结构相等**，不是集合包含；
+    * 全不命中 ⇒ `None`（游戏退回该场景的默认变体）。
+
+    实测：5 个战役 / 32 个存档 × 2 套输入 ⇒ **468/468 与游戏一致**。
+    """
+    c_tokens = tokens_list_2_dict(campaign_tokens)
+    for (s, v), tokens in (needed_tokens or {}).items():
+        if s != scenario:
+            continue
+        fetched: dict[str, list[str]] = {}
+        for k, vs in c_tokens.items():
+            if k not in tokens:
+                continue
+            allowed = used_scenario_tokens.get((scenario, k), ())
+            sel = sorted(t for t in vs if t in allowed)
+            if sel:
+                fetched[k] = sel
+        if dict(tokens) == fetched:
+            return v
+    return None
+
+
 def player_faction_of(document_main: Mapping[str, Any] | None) -> str | None:
     """玩家阵营（存档 `document/main.yml` 的 `player_faction`）。
 
@@ -342,6 +437,88 @@ def _unit_type_table(paths) -> dict[str, Any]:
     return out
 
 
+def _save_front_tracks(save, front: str) -> dict:
+    """存档里某条战线的会议 → 轨道图（`document/fronts/<战线>/conferences/`）。
+
+    ⚠️ **存档优先**：游戏自己的 `campaign_doc` 就是从存档的 `document/` 读的
+    （`CampaignDoc._get_read_serialization` ⇒ `read_serialization(filename,
+    'document')`）⇒ **存档那份才是玩家实际在用的战役文档**。
+    """
+    getter = getattr(save, "read_yaml", None)
+    out: dict[str, Any] = {}
+    if not callable(getter):
+        return out
+    base = "document/fronts/%s/conferences/" % front
+    for n in _save_entry_names(save):
+        if not n.startswith(base) or not n.endswith(".yml"):
+            continue
+        key = n[len(base):-4]
+        if "/" in key:
+            continue
+        try:
+            d = getter(n)
+        except Exception:
+            continue
+        if isinstance(d, Mapping) and d.get("tracks"):
+            out[key] = d["tracks"]
+    return out
+
+
+def _save_front_segments(save, front: str) -> dict[str, list]:
+    """存档里某条战线的段 → situations（`document/fronts/<战线>/segments/`）。"""
+    getter = getattr(save, "read_yaml", None)
+    out: dict[str, list] = {}
+    if not callable(getter):
+        return out
+    base = "document/fronts/%s/segments/" % front
+    for n in _save_entry_names(save):
+        if not n.startswith(base) or not n.endswith("/data.yml"):
+            continue
+        rest = n[len(base):-len("/data.yml")]
+        if "/" in rest:
+            continue
+        try:
+            d = getter(n)
+        except Exception:
+            continue
+        if isinstance(d, Mapping):
+            out[rest] = list(d.get("situations") or [])
+    return out
+
+
+def _save_front_required_tokens(save, front: str) -> dict[str, list]:
+    """存档里某条战线的段 → `required_tokens`（变体候选表）。"""
+    getter = getattr(save, "read_yaml", None)
+    out: dict[str, list] = {}
+    if not callable(getter):
+        return out
+    base = "document/fronts/%s/segments/" % front
+    for n in _save_entry_names(save):
+        if not n.startswith(base) or not n.endswith("/data.yml"):
+            continue
+        rest = n[len(base):-len("/data.yml")]
+        if "/" in rest:
+            continue
+        try:
+            d = getter(n)
+        except Exception:
+            continue
+        if isinstance(d, Mapping) and d.get("required_tokens"):
+            out[rest] = list(d["required_tokens"])
+    return out
+
+
+def _save_entry_names(save) -> list[str]:
+    """存档内全部条目名（ZIP 顺序）。"""
+    names = getattr(save, "list_names", None)
+    if callable(names):
+        try:
+            return list(names())
+        except Exception:
+            return []
+    return []
+
+
 def _front_tracks(campaign_dir: Path, front: str) -> dict:
     """某条战线的会议 → 轨道图（`conferences/*.yml` 的 `tracks`）。"""
     cdir = campaign_dir / "fronts" / front / "conferences"
@@ -395,8 +572,243 @@ def _front_upgrades(campaign_dir: Path, front: str) -> dict[int, int]:
     return out
 
 
+def _front_required_tokens(campaign_dir: Path, front: str) -> dict:
+    """某条战线的段 → `required_tokens` 原始列表（变体候选表）。
+
+    ⚠️ 游戏包里是 **dict**（`{scenario, tokens, variant}`）；
+    游戏的运行时形态是 SimpleNamespace ⇒ 读取时两种都支持。
+    """
+    out: dict[str, list] = {}
+    sdir = campaign_dir / "fronts" / front / "segments"
+    if not sdir.is_dir():
+        return out
+    try:
+        segs = sorted(p for p in sdir.iterdir() if p.is_dir())
+    except OSError:
+        return out
+    for s in segs:
+        d = _load_yaml(s / "data.yml")
+        if isinstance(d, Mapping) and d.get("required_tokens"):
+            out[s] = list(d["required_tokens"])
+    return out
+
+
+def _rule_tokens(rt: Any) -> list[tuple[str, str]]:
+    """一条 `required_tokens` 规则的 token 对列表。"""
+    if isinstance(rt, Mapping):
+        toks = rt.get("tokens")
+    else:
+        toks = getattr(rt, "tokens", None)
+    out = []
+    for pair in (toks or ()):
+        try:
+            s, t = pair
+        except (TypeError, ValueError):
+            continue
+        out.append((str(s), str(t)))
+    return out
+
+
+def _rule_scenario(rt: Any) -> str | None:
+    if isinstance(rt, Mapping):
+        v = rt.get("scenario")
+    else:
+        v = getattr(rt, "scenario", None)
+    return str(v) if v else None
+
+
+def _rule_variant(rt: Any) -> str | None:
+    if isinstance(rt, Mapping):
+        v = rt.get("variant")
+    else:
+        v = getattr(rt, "variant", None)
+    return str(v) if v else None
+
+
+def _build_variant_tables(rules: Iterable[Any]) -> tuple[dict, dict]:
+    """由 `required_tokens` 原始列表构造游戏口径的两张表。
+
+    * `needed[(场景, 变体)]` = 候选规则（来源场景 → 排序后的 token 列表）；
+    * `used[(场景, 来源场景)]` = 该场景**所有候选变体用到的 token 并集**
+      （游戏 `_Segment.__init__:217-220` 的构造方式）。
+
+    ⇒ `used` 的语义就是「这个场景**可能**用到哪些 token」。
+    """
+    needed: dict[tuple[str, str], dict[str, list[str]]] = {}
+    used: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for rt in rules or ():
+        scen = _rule_scenario(rt)
+        variant = _rule_variant(rt)
+        if not scen or not variant:
+            continue
+        pairs = _rule_tokens(rt)
+        grouped = tokens_list_2_dict(pairs)
+        needed[(scen, variant)] = grouped
+        for src, toks in grouped.items():
+            used[(scen, src)].update(toks)
+    return needed, dict(used)
+
+
+def variant_roster_ids(base_dir: Path, variant_dir: Path,
+                        deleted_entities: Mapping[str, Any] | None,
+                        kind: str = "units") -> set[int]:
+    """**变体场景**的单位 id 集合（游戏的补计机制）。
+
+    ⚠️ **变体不是独立名单** —— 游戏的 `VariantSerialization.load_yaml`
+    （`variant_serialization.pyc:44-56`）是这么算的：
+
+    ```
+    var_entities = 变体目录里的实体（该文件不存在 ⇒ 空列表）
+    if for_game and 基础有该文件:
+        deleted = deleted_entities.get(kind)      # 要删掉的 id 集合
+        var_entities = [e for e in var_entities if e['id'] not in deleted]
+        var_entities += 基础里 id 不在 var_entities 的
+    ```
+
+    ⇒ **变体名册 = 基础 − 被删 + 变体新增**。
+
+    ⚠️ **用户提醒过**：「变体名册单位不应该下降很多…… 不能只看变体的
+       文件夹里有的文件」—— 变体目录里**只有该变体特有的单位**
+       （实测 west 的 `bocage`：基础 63 条 ⇒ 变体 10~25 条），
+       其余单位**必须从基础配置补进来**。
+       ⚠️ 只看变体文件夹 ⇒ 我方单位数会从 32 掉到 9~15（**错的**）。
+
+    `deleted_entities.yml` 的键：`units` / `hqs` / `stragglers` /
+    `supply_sources` / `supply_hubs`；值 = 要删掉的 id 列表。
+    """
+    deleted = set()
+    if deleted_entities:
+        raw = deleted_entities.get(kind) or []
+        for x in raw:
+            try:
+                deleted.add(int(x))
+            except (TypeError, ValueError):
+                continue
+
+    def _ids(d: Path) -> list[dict]:
+        p = d / ("units.yml" if kind == "units" else kind)
+        if not p.is_file():
+            return []
+        raw = load_yaml_safe(p)
+        return [x for x in (raw or []) if isinstance(x, dict)]
+
+    var = _ids(variant_dir)
+    # 变体自己的条目：去掉被删的
+    var = [e for e in var
+           if e.get("id") is None or int(e["id"]) not in deleted]
+    var_ids = {int(e["id"]) for e in var if e.get("id") is not None}
+
+    out = set(var_ids)
+    # 基础里**没有**出现在变体中的单位 ⇒ 补进来（游戏的合并语义）
+    base = _ids(base_dir)
+    for e in base:
+        if e.get("id") is None:
+            continue
+        uid = int(e["id"])
+        if uid in deleted:
+            continue
+        if uid not in var_ids:
+            out.add(uid)
+    return out
+
+
+def variant_roster_ids_from_save(save, scenario_id: str, variant: str
+                                 ) -> set[int]:
+    """变体名册 —— **优先从存档**读（与 `scenario_roster_ids` 同口径）。
+
+    存档的 `document/scenarios/<场景>/variants/<变体>/` 与游戏包**逐字节相同**
+    ⇒ 存档优先，且不受游戏目录改动影响。
+    """
+    getter = getattr(save, "read_yaml", None)
+    if not callable(getter):
+        return set()
+    base = "document/scenarios/%s/" % scenario_id
+    vpre = base + "variants/%s/" % variant
+
+    def _g(rel):
+        try:
+            return getter(rel)
+        except Exception:
+            return None
+
+    base_units = _g(base + "units.yml")
+    var_units = _g(vpre + "units.yml")
+    if var_units is None and base_units is None:
+        return set()
+    deleted = _g(vpre + "deleted_entities.yml") or {}
+
+    del_units = set()
+    for x in (deleted.get("units") or []):
+        try:
+            del_units.add(int(x))
+        except (TypeError, ValueError):
+            continue
+
+    var_ids = {int(e["id"]) for e in (var_units or [])
+               if isinstance(e, Mapping) and e.get("id") is not None}
+    var_ids -= del_units
+    base_ids = {int(e["id"]) for e in (base_units or [])
+                if isinstance(e, Mapping) and e.get("id") is not None}
+    base_ids -= del_units
+    return var_ids | (base_ids - var_ids)
+
+
+def load_yaml_safe(path: Path) -> Any:
+    """读一个 YAML（读不到 / 解析失败 ⇒ None）。"""
+    return _load_yaml(path)
+
+
+def scenario_roster_ids(save, campaign_dir: Path, scenario_id: str) -> set[int]:
+    """场景名册的单位 id（三个文件）。
+
+    ⚠️ **数据源优先级：存档 → 游戏包**。
+
+    存档的 `document/scenarios/<场景>/` 里就是**玩家存档实际用的那份配置**
+    （实测与游戏包**逐字节相同**）⇒ 优先读它有两个好处：
+    * **不受游戏目录改动影响**（实测 2026-12-06 12:55：本机
+      `_packages/base/data/campaigns/west.usc` 被兄弟项目清空重建，
+      只读游戏包会算出 **0** 个单位）；
+    * 它就是**玩家实际打过的那份**，语义上更贴。
+
+    存档里没有 ⇒ 回落游戏包（<战役>.usc/scenarios/<场景>/）。
+
+    三个文件（游戏 `_load_scenario_unit_ids` 的口径）：
+    `units.yml` + `enroute_units.yml` + `prepositioned_assets.yml`。
+    """
+    from_save = None
+    getter = getattr(save, "read_yaml", None)
+    if callable(getter):
+        try:
+            from_save = {
+                "units": getter("document/scenarios/%s/units.yml" % scenario_id),
+                "enroute": getter("document/scenarios/%s/enroute_units.yml"
+                                 % scenario_id),
+                "assets": getter("document/scenarios/%s/prepositioned_assets.yml"
+                                 % scenario_id),
+            }
+        except Exception:
+            from_save = None
+
+    def _pkg(kind: str, fn: str) -> Any:
+        p = campaign_dir / "scenarios" / scenario_id / fn
+        return _load_yaml(p)
+
+    if from_save is not None:
+        units = from_save.get("units")
+        enroute = from_save.get("enroute")
+        assets = from_save.get("assets")
+        if units is not None or enroute is not None or assets is not None:
+            return roster_unit_ids(units or [], enroute or [], assets or [])
+
+    return roster_unit_ids(
+        _pkg("units", "units.yml"),
+        _pkg("enroute", "enroute_units.yml"),
+        _pkg("assets", "prepositioned_assets.yml"),
+    )
+
+
 def _scenario_roster_ids(campaign_dir: Path, scenario_id: str) -> set[int]:
-    """场景名册的单位 id（三个文件）。"""
+    """场景名册的单位 id（三个文件）—— **只从游戏包**（旧的内部用法）。"""
     sd = campaign_dir / "scenarios" / scenario_id
     if not sd.is_dir():
         return set()
@@ -409,15 +821,27 @@ def _scenario_roster_ids(campaign_dir: Path, scenario_id: str) -> set[int]:
 
 # ---------------------------------------------------------------- 顶层 API
 
-def future_appearances(save, paths=None, data=None) -> AppearanceReport:
+def future_appearances(save, paths=None, data=None, *,
+                       include_branches: bool = False,
+                       theoretical_tokens: bool = False) -> AppearanceReport:
     """算出「每个玩家单位后续还会登场几次」。
 
     参数
     ----
     save  : `save_modifier_core.Save`（或任何有 `root_main()` /
-            `root_yaml()` 的对象）—— **只读**；
+            `read_yaml()` 的对象）—— **只读**；
     paths : 路径集合；不给就自动探测；
-    data  : 已有的 `CampaignData`（避免重复探测）。
+    data  : 已有的 `CampaignData`（避免重复探测）；
+    include_branches
+        : **是否把分支（`alternatives`）也算进去**。
+          `False`（默认）= **游戏自己的历史线口径**（只沿 `default_segment`），
+          与游戏界面上的「剩余场景」**逐单位一致**；
+          `True` = 扩展口径（§27 口径③⑨⑩）：分支场景也计入；
+    theoretical_tokens
+        : 变体判定用什么 token 集合。
+          `False`（默认）= 玩家**实际**持有的 token（存档 `tokens`）；
+          `True` = **理论最大** token 集（未来所有场景的 token 全收）——
+          §27 口径③ 要的输入。
 
     返回 `AppearanceReport`。**缺游戏包 / 缺存档字段都降级，不抛异常**。
     """
@@ -449,11 +873,19 @@ def future_appearances(save, paths=None, data=None) -> AppearanceReport:
     # 已通过场景 = 存档 `games/` 目录名
     passed: set[str] = set(_save_game_dirs(save))
 
+    # 玩家实际持有的 token（存档根 `main.yml` 的 `tokens`）
+    player_tokens: list[tuple[str, str]] = []
+    for pair in (main.get("tokens") or ()):
+        try:
+            s, t = pair
+        except (TypeError, ValueError):
+            continue
+        player_tokens.append((str(s), str(t)))
+
     if not campaign_id:
         return AppearanceReport(campaign_id=None,
                                 player_faction=player_faction,
                                 current_scenario=current_scenario)
-
     campaign_dir = _find_campaign_dir(paths, campaign_id)
     if campaign_dir is None:
         return AppearanceReport(campaign_id=campaign_id,
@@ -468,13 +900,18 @@ def future_appearances(save, paths=None, data=None) -> AppearanceReport:
     scenario_order: list[str] = []
     upgrade_pairs: list[tuple[int, int]] = []
     seen_upgrade: set[tuple[int, int]] = set()
+    #: 段 → (needed, used) 两张变体表
+    variant_tables: dict[str, tuple[dict, dict]] = {}
 
     for front, fdata in fronts_state.items():
         if not isinstance(fdata, Mapping):
             continue
         cur_segment = fdata.get("segment") or None
-        tracks = _front_tracks(campaign_dir, str(front))
-        segments = _front_segments(campaign_dir, str(front))
+        # ⚠️ **存档优先**（游戏自己的 `campaign_doc` 就是读存档 `document/`）
+        tracks = _save_front_tracks(save, str(front)) or \
+            _front_tracks(campaign_dir, str(front))
+        segments = _save_front_segments(save, str(front)) or \
+            _front_segments(campaign_dir, str(front))
 
         # ⚠️ 游戏的未来场景 = **当前段的全部场景** + 未来段的场景
         #    （`front.get_front_current_and_future_scenarios`：当前段用
@@ -488,6 +925,13 @@ def future_appearances(save, paths=None, data=None) -> AppearanceReport:
             if seg not in chain:
                 chain.append(seg)
 
+        # 扩展口径：把**分支段**也加进来（`alternatives` 的 segment）
+        if include_branches:
+            for seg in branch_segments(tracks, start_segment=str(cur_segment)
+                                       if cur_segment else None):
+                if seg not in chain:
+                    chain.append(seg)
+
         # 段级升级（**只取未来段** —— 游戏 `get_front_future_segments`
         # 不含当前段）
         future_only = [s for s in chain if s != cur_segment]
@@ -497,12 +941,58 @@ def future_appearances(save, paths=None, data=None) -> AppearanceReport:
                     seen_upgrade.add((frm, to))
                     upgrade_pairs.append((frm, to))
 
+        # 变体表（该战线**所有**段，不只链上的）——
+        # 变体判定要按场景找规则，规则分布在各段的 `required_tokens` 里
+        rules = []
+        for seg, rt in _save_front_required_tokens(save, str(front)).items():
+            rules.extend(rt)
+        if not rules:
+            for seg, rt in _front_required_tokens(campaign_dir,
+                                                   str(front)).items():
+                rules.extend(rt)
+        needed, used = _build_variant_tables(rules)
+        variant_tables[str(front)] = (needed, used)
+
         for sc in scenarios_from_segments(segments, chain):
             if sc in passed or sc == current_scenario:
                 continue
             if sc not in scenario_units:
-                scenario_units[sc] = _scenario_roster_ids(campaign_dir, sc)
+                scenario_units[sc] = scenario_roster_ids(save, campaign_dir, sc)
                 scenario_order.append(sc)
+
+    # ---- 变体判定（扩展口径）----
+    # ⚠️ 历史线口径（默认）**不**做变体判定 —— 游戏算历史线时读的是
+    #    **基础配置**的名册（`scenarios/<id>/units.yml`），不算变体名册。
+    if include_branches:
+        # 理论最大 token 集：这个战役所有段的 required_tokens 全收
+        if theoretical_tokens:
+            max_pairs: set[tuple[str, str]] = set(player_tokens)
+            for needed, _used in variant_tables.values():
+                for toks in needed.values():
+                    for src, lst in toks.items():
+                        for t in lst:
+                            max_pairs.add((src, t))
+            eff_tokens = sorted(max_pairs)
+        else:
+            eff_tokens = player_tokens
+
+        for front, (needed, used) in variant_tables.items():
+            for (scen, _variant), _toks in needed.items():
+                if scen not in scenario_units:
+                    continue
+                sel = select_variant(needed, used, scen, eff_tokens)
+                if not sel:
+                    continue
+                # ⚠️ 变体名册 = **基础 − 删除 + 变体新增**（游戏的补计机制）
+                scen_dir = campaign_dir / "scenarios" / scen
+                var_dir = scen_dir / "variants" / sel
+                ids = variant_roster_ids_from_save(save, scen, sel)
+                if not ids and var_dir.is_dir():
+                    # 存档里没有 ⇒ 回落游戏包
+                    deleted = _load_yaml(var_dir / "deleted_entities.yml") or {}
+                    ids = variant_roster_ids(scen_dir, var_dir, deleted)
+                if ids:
+                    scenario_units[scen] = ids & player_ids or scenario_units[scen]
 
     counts = count_appearances(scenario_units, player_ids, upgrade_pairs)
     return AppearanceReport(campaign_id=campaign_id,
