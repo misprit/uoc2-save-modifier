@@ -54,13 +54,15 @@ import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from . import yamlio
 
 __all__ = [
     "AppearanceReport",
+    "alt_available",
     "branch_segments",
+    "reachable_segments",
     "count_appearances",
     "faction_of_unit_type",
     "future_appearances",
@@ -291,6 +293,189 @@ def branch_segments(tracks: Mapping[str, Mapping[str, Any]],
     return out
 
 
+def _alt_token_pairs(alt: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """分支 `tokens` 里的 `(来源, token)` 对（坏条目跳过）。"""
+    out: list[tuple[str, str]] = []
+    for t in (alt.get("tokens") or ()):
+        try:
+            src, tok = t
+        except (TypeError, ValueError):
+            continue
+        out.append((str(src), str(tok)))
+    return out
+
+
+def _alt_cost(alt: Mapping[str, Any]) -> int:
+    """分支成本（读不到 ⇒ 当付费处理：只有显式 `0` 才算免费）。"""
+    v = alt.get("cost")
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return 1
+
+
+def alt_available(alt: Mapping[str, Any],
+                  *,
+                  player_tokens: Iterable[Any] = (),
+                  current_scenario: str | None = None,
+                  passed: Iterable[str] = (),
+                  segment_gate: Iterable[str] = (),
+                  theoretical: bool = False) -> bool:
+    """一个分支（`alternatives[i]`）**能不能选**（口径⑤⑥）。
+
+    规则来源（游戏字节码）：
+      * `Campaign._has_tokens`（`campaign.py:548-549`）=
+        `any(t in self.tokens for t in alt.tokens) or self._has_segment_token(alt)`
+        ⇒ **任一** token 命中即可（不是全部）；
+      * `Campaign._has_or_can_have_tokens`（`campaign.py:551-554`）=
+        持有 **或** `t[0] == in_state.scenario` **或** `t[0] not in saved_games`
+        ⇒ 「还没打完的场景的 token 算可能拿到」—— 这就是口径③ 的理论最大；
+      * `Campaign._has_segment_token`（`campaign.py:541-546`）=
+        某个战线的 `segment` 或 `played_segments` 命中
+        `tokens` 里 `['__segment', 段名]` 的段。
+
+    ⚠️ **成本不作为门槛**（口径⑥）：这里**不读钱包、不判 prestige**
+    —— 50 声望的付费分支只要 token 过关就算可选。
+
+    ⚠️ **`__segment` 门槛在理论口径下也不自动放行**：
+      游戏的 `_has_or_can_have_tokens` 里 `t[0] not in saved_games` 对
+      `'__segment'` 恒为真（它不是场景名）⇒ 那是**列表展示**的副作用；
+      真正决定能不能选的是会议上的 `ApprovePlan.can_perform`，
+      它用的是**严格**的 `_has_tokens`。我们按**严格**那份走：
+      `__segment` 必须由 `segment_gate`（现实已打/正停在的段 ∪ 可达段）满足。
+    """
+    pairs = _alt_token_pairs(alt)
+    held = set()
+    for t in (player_tokens or ()):
+        try:
+            src, tok = t
+        except (TypeError, ValueError):
+            continue
+        held.add((str(src), str(tok)))
+    if any(p in held for p in pairs):
+        return True
+
+    segs = [tok for src, tok in pairs if src == "__segment"]
+    if segs:
+        gate = set(str(s) for s in (segment_gate or ()))
+        if any(s in gate for s in segs):
+            return True
+
+    if theoretical:
+        done = set(str(s) for s in (passed or ()))
+        cur = str(current_scenario) if current_scenario else None
+        for src, _tok in pairs:
+            if src == "__segment":
+                continue          # ⚠️ 见 docstring：不由「未打完」规则放行
+            if cur is not None and src == cur:
+                return True
+            if src not in done:
+                return True
+    return False
+
+
+def reachable_segments(tracks: Mapping[str, Mapping[str, Any]],
+                       start_segment: str | None = None,
+                       *,
+                       available: Callable[[Mapping[str, Any]], bool] | None
+                       = None,
+                       ) -> tuple[list[str], list[dict[str, Any]]]:
+    """沿**分支也算**的口径走出来的段序列（口径⑤⑥）。
+
+    `tracks` = 「会议 → {轨道键: {default_segment, alternatives}}」
+    （与 `segment_chain` 同结构；轨道键 = 前一段）。
+
+    推进规则（游戏 `_Conference.get_out_segments` + `Campaign.get_front_plans`）：
+      * 从「轨道键含 `start_segment`」的**第一场会议**开始（游戏
+        `get_front_future_segments` 的口径），`start_segment=None` ⇒ 从第一场开始；
+      * 每个 `prev` 段在该会议里的出边 =
+        `default_segment`（主线）∪ `alternatives[].segment`（分支）；
+      * **免费（`cost == 0`）且可选的分支会顶替 `default_segment`**
+        （`campaign.py:497-499 / 508-511`）⇒ 主线那段**被跳过**，
+        记进 `skipped`（口径⑦ 要标记）；同轨多个免费分支都可选时
+        **只有最后一个**被提供（游戏的循环不 break，且只返回**一个**
+        默认计划）；
+      * **付费分支是额外选项**（不顶替主线）；
+      * 某个 `prev` 在该会议里没有轨道 ⇒ **那条路终止**（游戏
+        `get_plan_segment` 返回 None ⇒ `return`）；所有路都断 ⇒ 整体终止。
+
+    `available(alt) -> bool` 判定一个分支能不能选；`None` = 全都可选（上界）。
+
+    返回 `(段序列, 被跳过的主线段)`；`skipped` 的每一项是
+    `{"conference", "segment", "replaced_by", "tokens", "cost"}`。
+    """
+    ordered: list[tuple[str, Mapping[str, Any]]] = [
+        (str(name), tm) for name, tm in (tracks or {}).items() if tm]
+
+    if start_segment is None:
+        start_idx = 0
+    else:
+        start_idx = -1
+        for i, (_name, tm) in enumerate(ordered):
+            if str(start_segment) in tm:
+                start_idx = i
+                break
+        if start_idx < 0:
+            return [], []
+
+    prevs: list[str | None] = [start_segment]
+    out: list[str] = []
+    skipped: list[dict[str, Any]] = []
+
+    for name, tm in ordered[start_idx:]:
+        nxt: list[str] = []
+        for prev in prevs:
+            if prev is None:
+                data = next(iter(tm.values()), None)
+            else:
+                data = tm.get(prev)
+            if not isinstance(data, Mapping):
+                continue
+            default = data.get("default_segment")
+            alts = [a for a in (data.get("alternatives") or [])
+                    if isinstance(a, Mapping)]
+            free_ok = [a for a in alts
+                       if _alt_cost(a) == 0
+                       and (available is None or available(a))]
+            paid_ok = [a for a in alts
+                       if _alt_cost(a) != 0
+                       and (available is None or available(a))]
+
+            # ⚠️ 同轨有多个可选的免费分支时，游戏只提供**最后一个**：
+            #    `get_front_plans` 的循环**不 break**（`campaign.py:497-499`
+            #    / `508-511`）⇒ `default_segment` 被最后一个顶替，而返回值里
+            #    **只有一个**默认计划 ⇒ 其余免费分支 UI 根本拿不到。
+            offered_free = free_ok[-1] if free_ok else None
+
+            if offered_free is not None:
+                # 免费分支**顶替**主线 ⇒ 主线这段被跳过
+                if default:
+                    skipped.append({
+                        "conference": name,
+                        "segment": str(default),
+                        "replaced_by": str(offered_free.get("segment") or ""),
+                        "tokens": tuple(_alt_token_pairs(offered_free)),
+                        "cost": _alt_cost(offered_free),
+                    })
+            elif default:
+                nxt.append(str(default))
+
+            for a in ([offered_free] if offered_free is not None else []) \
+                    + paid_ok:
+                seg = a.get("segment")
+                if seg:
+                    nxt.append(str(seg))
+
+        if not nxt:
+            break
+        for s in nxt:
+            if s not in out:
+                out.append(s)
+        prevs = list(dict.fromkeys(nxt))
+
+    return out, skipped
+
+
 def tokens_list_2_dict(tokens: Iterable[Any] | None) -> dict[str, list[str]]:
     """「(来源场景, token) 列表」→「来源场景 → 排序后的 token 列表」。
 
@@ -397,6 +582,8 @@ class AppearanceReport:
     counts: Mapping[int, int] = field(default_factory=dict)
     #: 未来场景（按推进顺序）
     scenarios: Sequence[str] = ()
+    #: 被**免费分支顶替**而跳过的主线段（含原因）—— 口径⑦ 要标记
+    skipped_segments: Sequence[Mapping[str, Any]] = ()
 
     def count_of(self, unit_id: int) -> int:
         """某个单位后续还会登场几次（没有 ⇒ 0）。"""
@@ -1076,14 +1263,76 @@ def future_appearances(save, paths=None, data=None, *,
     seen_upgrade: set[tuple[int, int]] = set()
     #: 段 → (needed, used) 两张变体表
     variant_tables: dict[str, tuple[dict, dict]] = {}
+    #: 被免费分支顶替而跳过的主线段（口径⑦）
+    skipped_segments: list[dict[str, Any]] = []
+
+    # 分支可选性要用的三样东西（口径⑤⑥）
+    held_tokens = set(player_tokens)
+    # 现实里「已打过 / 正停在」的段（`__segment` 门槛用）
+    reality_segments: set[str] = set()
+    for _f, _fd in fronts_state.items():
+        if not isinstance(_fd, Mapping):
+            continue
+        if _fd.get("segment"):
+            reality_segments.add(str(_fd["segment"]))
+        for _s in (_fd.get("played_segments") or ()):
+            reality_segments.add(str(_s))
+
+    # 每条战线的轨道图（**存档优先**）与「上一段」
+    front_tracks: dict[str, dict] = {}
+    front_prev: dict[str, str | None] = {}
+    for front, fdata in fronts_state.items():
+        if not isinstance(fdata, Mapping):
+            continue
+        front_tracks[str(front)] = (
+            _save_front_tracks(save, str(front))
+            or _front_tracks(campaign_dir, str(front)))
+        _played = fdata.get("played_segments") or []
+        _cur = fdata.get("segment") or None
+        # ⚠️ 游戏的计划查询用 `played_segments[-1]`
+        #    （`campaign.py:485` / `front.py:78`），不是 `segment`
+        front_prev[str(front)] = (str(_played[-1]) if _played
+                                  else (str(_cur) if _cur else None))
+
+    # ---- 分支可达性（口径⑤⑥）----
+    # `['__segment', 段名]` 门槛可能指向**别的战线**的段 ⇒ 用定点迭代：
+    # 「现实已打/正停在的段 ∪ 各战线可达段」当门槛，直到不再增长。
+    branch_reach: dict[str, list[str]] = {}
+    branch_skipped: dict[str, list[dict[str, Any]]] = {}
+    if include_branches:
+        def _mk_available(gate):
+            def _available(alt):
+                return alt_available(
+                    alt,
+                    player_tokens=held_tokens,
+                    current_scenario=current_scenario,
+                    passed=passed,
+                    segment_gate=gate,
+                    theoretical=theoretical_tokens)
+            return _available
+
+        gate: set[str] = set(reality_segments)
+        for _round in range(4):
+            reach_all: dict[str, list[str]] = {}
+            skip_all: dict[str, list[dict[str, Any]]] = {}
+            for _fname, _tr in front_tracks.items():
+                _r, _s = reachable_segments(_tr, front_prev[_fname],
+                                            available=_mk_available(gate))
+                reach_all[_fname] = _r
+                skip_all[_fname] = _s
+            new_gate = set(reality_segments)
+            for _r in reach_all.values():
+                new_gate.update(_r)
+            branch_reach, branch_skipped = reach_all, skip_all
+            if new_gate == gate:
+                break
+            gate = new_gate
 
     for front, fdata in fronts_state.items():
         if not isinstance(fdata, Mapping):
             continue
         cur_segment = fdata.get("segment") or None
-        # ⚠️ **存档优先**（游戏自己的 `campaign_doc` 就是读存档 `document/`）
-        tracks = _save_front_tracks(save, str(front)) or \
-            _front_tracks(campaign_dir, str(front))
+        tracks = front_tracks.get(str(front)) or {}
         segments = _save_front_segments(save, str(front)) or \
             _front_segments(campaign_dir, str(front))
 
@@ -1094,15 +1343,21 @@ def future_appearances(save, paths=None, data=None, *,
         chain: list[str] = []
         if cur_segment:
             chain.append(str(cur_segment))
-        for seg in segment_chain(tracks, start_segment=str(cur_segment)
-                                 if cur_segment else None):
-            if seg not in chain:
-                chain.append(seg)
-
-        # 扩展口径：把**分支段**也加进来（`alternatives` 的 segment）
         if include_branches:
-            for seg in branch_segments(tracks, start_segment=str(cur_segment)
-                                       if cur_segment else None):
+            # ⚠️ 扩展口径**不能**再并入历史主线：免费分支有 token 时会**顶替**
+            #    主线（`campaign.py:497-499`）⇒ 被顶替的那段**不经历**
+            #    （§27 口径③ 的推论：拿齐 token ⇒ 跳关场次不计入统计）。
+            #    主线段在「没被顶替」时本来就在 `branch_reach` 里。
+            for seg in branch_reach.get(str(front), ()):
+                if seg not in chain:
+                    chain.append(seg)
+            for sk in branch_skipped.get(str(front), ()):
+                entry = dict(sk)
+                entry["front"] = str(front)
+                skipped_segments.append(entry)
+        else:
+            for seg in segment_chain(tracks, start_segment=str(cur_segment)
+                                     if cur_segment else None):
                 if seg not in chain:
                     chain.append(seg)
 
@@ -1173,7 +1428,8 @@ def future_appearances(save, paths=None, data=None, *,
                             player_faction=player_faction,
                             current_scenario=current_scenario,
                             counts=counts,
-                            scenarios=scenario_order)
+                            scenarios=scenario_order,
+                            skipped_segments=tuple(skipped_segments))
 
 
 # ---- 存档读取的小helper（对 Save 与测试替身都友好）----

@@ -27,6 +27,8 @@ U201（集成）：「单位后续还会登场几次」与**游戏自己的算�
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import shutil
 import sys
@@ -41,10 +43,44 @@ sys.path.insert(0, str(REPO / "src"))
 
 # ---- 只读守卫（2026-12-06 事故后新增）----
 sys.path.insert(0, str(REPO / "docs" / "证据脚本"))
-from _guard import ReadonlyViolation, snapshot  # noqa: E402
+from _guard import (ReadonlyViolation, diff_snapshots,  # noqa: E402
+                    snapshot)
 
 GAME_DIR = Path(r"D:\SteamLibrary\steamapps\common\Unity of Command 2")
 GAME_LIB = GAME_DIR / "lib"
+
+
+def _strict_guard_paths(target: Path) -> list:
+    """我们**绝不能**写的路径（严格守卫）。
+
+    2026-12-06 收窄（用户拍板）：原先守**整个**游戏安装目录，但这个目录是
+    兄弟 mod 项目的开发现场 —— 实测 19:02:13–19:02:24 有安装器往
+    `lib/uoc2/state/game/` 写入 `undo_*.pyc` / `mod_bootstrap.pyc` /
+    `preview_*.pyc`（`CreationTime` 落在我们运行窗口内、`LastWriteTime`
+    保留自 mod 构建时间）⇒ 守卫被**外部**改动触发，套件无辜变红。
+
+    严格集合 = 我们真正会碰、且碰坏就不可逆的东西：
+      * `_packages/*/data/campaigns` —— 战役数据（事故现场：
+        `SerializationDirectory` 默认写模式会清空 `west.usc`）；
+      * `lib/tools` —— `SerializationDirectory` 自己的代码；
+      * `lib/uoc2/state/{campaign,scenario,gamelike}` —— 我们 import 的战役代码。
+
+    其余（`lib/uoc2/state/game/**`、`_packages/*/config/**` 等 mod 领地）
+    **只记录、不失败**。
+    """
+    out = []
+    pkgs = target / "_packages"
+    if pkgs.is_dir():
+        for pkg in sorted(pkgs.iterdir()):
+            d = pkg / "data" / "campaigns"
+            if d.is_dir():
+                out.append(d)
+    for rel in ("lib/tools", "lib/uoc2/state/campaign",
+                "lib/uoc2/state/scenario", "lib/uoc2/state/gamelike"):
+        d = target / rel
+        if d.is_dir():
+            out.append(d)
+    return out
 
 
 class ReadOnlyGameDirMixin:
@@ -52,7 +88,7 @@ class ReadOnlyGameDirMixin:
 
     ⚠️ 事故背景：构造游戏的 `SerializationDirectory(...)` 没传 `mode='r'`
     （默认 `'w'` ⇒ `remove_and_create` ⇒ 清空目录内容且不可逆）
-    ⇒ 本类在每个用例**前后**对游戏目录做快照比对，
+    ⇒ 本类在每个用例**前后**对**严格路径**做快照比对，
     **一旦被改动就立刻失败并报告**。
 
     ⚠️ 用 `addCleanup` 而不是 `tearDown` ⇒ 即使用例 `skipTest`
@@ -66,23 +102,97 @@ class ReadOnlyGameDirMixin:
     guard_target = GAME_DIR
 
     def setUp(self):
-        self._game_snapshot = snapshot(str(self.guard_target))
+        self._strict_paths = _strict_guard_paths(self.guard_target)
+        self._strict_before = {str(p): snapshot(str(p))
+                               for p in self._strict_paths}
+        self._all_before = snapshot(str(self.guard_target))
         self.addCleanup(self._assert_game_dir_unchanged)
 
     def _assert_game_dir_unchanged(self):
-        after = snapshot(str(self.guard_target))
-        if after == self._game_snapshot:
-            return
-        before = self._game_snapshot
-        added = sorted(set(after["files"]) - set(before["files"]))
-        removed = sorted(set(before["files"]) - set(after["files"]))
-        changed = sorted(k for k in set(before["files"]) & set(after["files"])
-                         if before["files"][k] != after["files"][k])
-        raise AssertionError(
-            "⛔ 只读守卫触发：游戏目录被改动！\n"
-            "  新增 %d 个：%s\n  **删除 %d 个**：%s\n  修改 %d 个：%s"
-            % (len(added), added[:10], len(removed), removed[:10],
-               len(changed), changed[:10]))
+        problems = []
+        for p in self._strict_paths:
+            after = snapshot(str(p))
+            d = diff_snapshots(self._strict_before[str(p)], after)
+            if d:
+                problems.append("路径 %s 被改动：%s" % (p, "；".join(d)))
+        if problems:
+            raise AssertionError(
+                "⛔ 只读守卫触发：**严格路径**被改动（我们不该写它们）！\n  "
+                + "\n  ".join(problems))
+        # 其余路径只记录：兄弟 mod 装/卸不算我们的事
+        d = diff_snapshots(self._all_before, snapshot(str(self.guard_target)))
+        if d:
+            sys.stderr.write(
+                "[守卫提示] %s 的**非严格**路径有变化（通常是兄弟 mod "
+                "安装/卸载，不算失败）：%s\n"
+                % (self.guard_target, "；".join(d[:5])))
+
+
+class TestReadOnlyGuardScope(unittest.TestCase):
+    """守卫范围自测（**临时目录**里做，绝不碰游戏目录）。
+
+    判据：严格路径被改 ⇒ 必须失败；mod 领地被改 ⇒ 只提示、不失败。
+    """
+
+    @staticmethod
+    def _tree(root: Path):
+        camp = root / "_packages" / "base" / "data" / "campaigns" / "west.usc"
+        camp.mkdir(parents=True)
+        (camp / "units.yml").write_text("x", encoding="utf-8")
+        mod = root / "lib" / "uoc2" / "state" / "game"
+        mod.mkdir(parents=True)
+        (mod / "undo_action.pyc").write_text("y", encoding="utf-8")
+        return camp, mod
+
+    @staticmethod
+    def _rewrite(path: Path, text: str):
+        """改写文件并**显式推后 mtime**。
+
+        ⚠️ 守卫靠 mtime 判定改动；「刚建的文件立刻覆写」可能落在同一个时钟
+        tick 内 ⇒ mtime 不变 ⇒ 守卫检测不到（2026-12-06 全量跑时实测偶发）。
+        """
+        path.write_text(text, encoding="utf-8")
+        st = path.stat()
+        os.utime(path, (st.st_atime + 10, st.st_mtime + 10))
+
+    @staticmethod
+    def _case(root: Path):
+        cls = type("_T", (ReadOnlyGameDirMixin, unittest.TestCase),
+                   {"guard_target": root, "runTest": lambda self: None})
+        t = cls()
+        t.setUp()
+        return t
+
+    def test_campaign_data_change_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            camp, _mod = self._tree(root)
+            t = self._case(root)
+            self._rewrite(camp / "units.yml", "被改了")
+            with self.assertRaises(AssertionError):
+                t._assert_game_dir_unchanged()
+
+    def test_mod_territory_change_does_not_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _camp, mod = self._tree(root)
+            t = self._case(root)
+            self._rewrite(mod / "undo_action.pyc", "被 mod 覆盖")
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                t._assert_game_dir_unchanged()   # 不抛 = 通过
+            msg = buf.getvalue()
+            # 必须**只提示**（mod 领地被改不算失败），且提示要写清是哪个目录
+            self.assertIn("undo_action.pyc", msg)
+            self.assertIn(str(root), msg)
+
+    def test_strict_paths_cover_campaign_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._tree(root)
+            paths = [str(p) for p in _strict_guard_paths(root)]
+            self.assertTrue(any("campaigns" in p for p in paths),
+                            "严格守卫必须包含战役数据：%s" % paths)
 
 
 def _setup_game():
@@ -559,13 +669,15 @@ class TestVariantRosterAgainstGame(ReadOnlyGameDirMixin, unittest.TestCase):
 class TestExtendedScope(unittest.TestCase):
     """扩展口径（分支 + 变体）——**游戏没有这个数字** ⇒ 自建不变量基准。
 
-    ⚠️ 扩展口径（§27 口径③⑨⑩）= 历史线口径 + 分支场景 + 变体精确匹配。
+    ⚠️ 扩展口径（§27 口径③⑨⑩）= 按分支可达性走 + 变体精确匹配。
     游戏只算历史线 ⇒ **没有现成真值** ⇒ 用**不变量**做判据：
 
-      I1 扩展口径的未来场景 ⊇ 历史线口径的（分支只加不减）
+      I1 历史线有、扩展口径没有的场景，**必须**属于被免费分支顶替而跳过的段
+         （`skipped_segments`）—— 顶替是游戏 `get_front_plans` 的真实行为
+         （`campaign.py:497-499`），不是我们凭空少算；
       I2 变体**替换**名册 ⇒ 逐单位次数**可以变小**（不是缺陷：
-         变体是另一个名册，实测 bocage 70 → 32 个单位）
-      I3 有分支的战役，扩展口径的场景数 **>** 历史线口径的
+         变体是另一个名册，实测 bocage 70 → 32 个单位）；
+      I3 `skipped_segments` 每一项的字段必须完整（口径⑦ 要拿去标记）。
     """
 
     @classmethod
@@ -580,12 +692,16 @@ class TestExtendedScope(unittest.TestCase):
                      if "BACKUP" not in p.name]
 
     def test_extended_scope_invariants(self):
-        from save_modifier_core.appearances import future_appearances
+        from save_modifier_core.appearances import (
+            future_appearances, scenarios_from_segments,
+            _save_front_segments, _front_segments, _find_campaign_dir)
         from save_modifier_core import open_save
+        from save_modifier_core.paths import CorePaths
 
         if not self.saves:
             self.skipTest("没有战役存档")
 
+        paths = CorePaths.discover()
         checked = 0
         for p in self.saves:
             try:
@@ -593,21 +709,57 @@ class TestExtendedScope(unittest.TestCase):
                     base = future_appearances(save)
                     ext = future_appearances(save, include_branches=True,
                                              theoretical_tokens=True)
+                    campaign_dir = _find_campaign_dir(
+                        paths,
+                        str((save.root_main() or {}).get("campaign_id") or ""))
+                    # 被顶替的段各自带哪些场景
+                    skipped_scenarios = set()
+                    for sk in ext.skipped_segments:
+                        front = str(sk["front"])
+                        segs = _save_front_segments(save, front)
+                        if not segs and campaign_dir is not None:
+                            segs = _front_segments(campaign_dir, front)
+                        for sc in scenarios_from_segments(
+                                segs, [str(sk["segment"])]):
+                            skipped_scenarios.add(sc)
             except Exception as exc:
                 self.fail("存档 %s：扩展口径抛异常 %r" % (p.name, exc))
 
-            # I1：场景 ⊇
+            # I1：历史线有、扩展没有的场景必须属于被顶替的段
+            lost = set(base.scenarios) - set(ext.scenarios)
             self.assertTrue(
-                set(base.scenarios) <= set(ext.scenarios),
-                "存档 %s：扩展口径的场景不是历史线的超集" % p.name)
+                lost <= skipped_scenarios,
+                "存档 %s：扩展口径少了这些场景，但它们不属于任何被顶替的段："
+                "%s（被顶替段的场景=%s）"
+                % (p.name, sorted(lost), sorted(skipped_scenarios)))
+
+            # I3：skipped_segments 字段完整（口径⑦ 要拿去标记）
+            for sk in ext.skipped_segments:
+                for key in ("conference", "segment", "replaced_by", "tokens",
+                            "cost", "front"):
+                    self.assertIn(key, sk,
+                                  "存档 %s：skipped_segments 缺字段 %s"
+                                  % (p.name, key))
+                self.assertTrue(str(sk["segment"]),
+                                "存档 %s：被顶替的段名是空的" % p.name)
+                self.assertTrue(str(sk["replaced_by"]),
+                                "存档 %s：顶替者段名是空的" % p.name)
+                self.assertEqual(sk["cost"], 0,
+                                 "存档 %s：只有免费分支才顶替主线" % p.name)
+
             # 扩展口径本身不能为空（否则说明扩展没生效）
             self.assertTrue(ext.scenarios,
                             "存档 %s：扩展口径没有未来场景" % p.name)
             checked += 1
         self.assertGreater(checked, 0, "没有可检查的存档")
 
-    def test_branch_scenarios_are_added(self):
-        """有分支的战役 ⇒ 扩展口径的场景数更多。"""
+    def test_branch_changes_the_scenario_set(self):
+        """有分支的战役 ⇒ 扩展口径的场景集合**与历史线不同**。
+
+        ⚠️ 2026-12-06 改：旧判据是「场景数更多」，但免费分支有 token 时会
+        **顶替**主线（`get_front_plans`）⇒ 扩展口径可以**更少**。
+        现在只要求「集合不同」，并说明差异来自分支或被顶替的段。
+        """
         from save_modifier_core.appearances import future_appearances
         from save_modifier_core import open_save
 
@@ -619,11 +771,12 @@ class TestExtendedScope(unittest.TestCase):
                     ext = future_appearances(save, include_branches=True)
             except Exception:
                 continue
-            if len(ext.scenarios) > len(base.scenarios):
+            if set(ext.scenarios) != set(base.scenarios) or \
+                    ext.skipped_segments:
                 found = True
                 break
         if not found:
-            self.skipTest("本机存档里没有带分支的战役（无法验证分支被算进来）")
+            self.skipTest("本机存档里没有走到分支的战役（无法验证分支生效）")
 
 
 if __name__ == "__main__":

@@ -667,6 +667,264 @@ class TestVariantRosterThreeFiles(unittest.TestCase):
             ap.variant_roster_ids_from_save(save, "bocage", "caen"), set())
 
 
+class TestBranchReachability(unittest.TestCase):
+    """分支链可达性（§27 口径⑤⑥）。
+
+    规则来源：游戏字节码
+      * `_Conference.get_out_segments(prev)` = `{default_segment}` ∪
+        `{alt.segment for alt in alternatives}`（`conferences.py:216-220`）；
+      * `Campaign.get_front_plans`（`campaign.py:480-524`）：
+        **免费（`cost == 0`）且 `_has_tokens` 的分支会顶替 `default_segment`**；
+        付费分支（`cost > 0`）要 `_has_tokens` 才列出来；
+      * `Campaign._has_tokens` = `any(t in self.tokens for t in alt.tokens)`
+        `or self._has_segment_token(alt)`；
+      * `Campaign._has_or_can_have_tokens` = 持有 **或** 来源场景是当前场景
+        **或** 来源场景还没打完（`t[0] not in saved_games`）；
+      * `_has_segment_token` = 某个战线的 `segment` / `played_segments`
+        命中 `tokens` 里 `['__segment', 段名]` 的段。
+
+    我们的口径：
+      * 口径⑥ **成本不作为门槛**（不读钱包、不判 prestige）；
+      * 口径⑤ **有效走法 = 完整链** ⇒ 逐会议推进，接不上就终止；
+      * 免费分支有 token ⇒ **顶替主线**（主线那段被跳过，口径⑦ 要标记）。
+    """
+
+    # ---- token 门槛 ----
+
+    def test_alt_available_when_player_holds_token(self):
+        alt = {"segment": "s2", "cost": 50,
+               "tokens": [["overlord", "caen"]]}
+        self.assertTrue(ap.alt_available(alt, player_tokens=[("overlord",
+                                                              "caen")]))
+
+    def test_alt_unavailable_without_token(self):
+        alt = {"segment": "s2", "cost": 50,
+               "tokens": [["overlord", "caen"]]}
+        self.assertFalse(ap.alt_available(alt, player_tokens=[]))
+
+    def test_any_token_is_enough(self):
+        """游戏用 `any` —— 多个 token 只要命中一个。"""
+        alt = {"segment": "s2", "cost": 50,
+               "tokens": [["overlord", "caen"], ["overlord", "pegasus"]]}
+        self.assertTrue(ap.alt_available(alt, player_tokens=[("overlord",
+                                                              "pegasus")]))
+
+    def test_theoretical_accepts_unfinished_source_scenario(self):
+        """理论最大：来源场景**还没打完** ⇒ token 算可能拿到。"""
+        alt = {"segment": "s2", "cost": 50, "tokens": [["overlord", "caen"]]}
+        self.assertTrue(ap.alt_available(alt, player_tokens=[], passed=(),
+                                         theoretical=True))
+
+    def test_theoretical_rejects_passed_source_scenario(self):
+        """来源场景已经打完又没拿到 token ⇒ 不可能再拿。"""
+        alt = {"segment": "s2", "cost": 50, "tokens": [["overlord", "caen"]]}
+        self.assertFalse(ap.alt_available(alt, player_tokens=[],
+                                          passed={"overlord"},
+                                          theoretical=True))
+
+    def test_theoretical_accepts_current_scenario(self):
+        alt = {"segment": "s2", "cost": 50, "tokens": [["overlord", "caen"]]}
+        self.assertTrue(ap.alt_available(
+            alt, player_tokens=[], passed={"overlord"},
+            current_scenario="overlord", theoretical=True))
+
+    def test_actual_tokens_do_not_look_at_unfinished_scenarios(self):
+        """非理论口径（口径⑤「按玩家 token 截断」）：只看**持有**。"""
+        alt = {"segment": "s2", "cost": 50, "tokens": [["overlord", "caen"]]}
+        self.assertFalse(ap.alt_available(alt, player_tokens=[], passed=(),
+                                          theoretical=False))
+
+    def test_segment_token_gate(self):
+        """`['__segment', 段名]` ⇒ 某个战线打过/停在这个段就算有。"""
+        alt = {"segment": "s2", "cost": 0,
+               "tokens": [["__segment", "s_41_08_africa_B"]]}
+        self.assertFalse(ap.alt_available(alt, player_tokens=[]))
+        self.assertTrue(ap.alt_available(
+            alt, player_tokens=[], segment_gate={"s_41_08_africa_B"}))
+
+    # ---- 可达性 ----
+
+    @staticmethod
+    def _tracks():
+        """三场会议，两条并行的路：
+
+        * 主线：s0 → s1 → s2 → s3
+        * 付费分支：s0 → s1_paid → s2_paid → s3_paid
+
+        ⚠️ **分支段在后续会议必须有自己的出轨道** —— 游戏按「轨道键 = 前一段」
+        查（`get_out_track_data`），查不到就 `return`（那条路终止）。
+        """
+        return {
+            "c1": {"s0": {"default_segment": "s1",
+                          "alternatives": [
+                              {"segment": "s1_paid", "cost": 50,
+                               "tokens": [["overlord", "caen"]]}]}},
+            "c2": {"s1": {"default_segment": "s2", "alternatives": []},
+                   "s1_paid": {"default_segment": "s2_paid",
+                               "alternatives": []}},
+            "c3": {"s2": {"default_segment": "s3", "alternatives": []},
+                   "s2_paid": {"default_segment": "s3_paid",
+                               "alternatives": []}},
+        }
+
+    def test_paid_branch_needs_token(self):
+        tracks = self._tracks()
+        segs, _skipped = ap.reachable_segments(
+            tracks, "s0",
+            available=lambda alt: ap.alt_available(
+                alt, player_tokens=[("overlord", "caen")]))
+        self.assertIn("s1_paid", segs)
+        self.assertIn("s3_paid", segs)
+
+        segs2, _ = ap.reachable_segments(
+            tracks, "s0",
+            available=lambda alt: ap.alt_available(alt, player_tokens=[]))
+        self.assertNotIn("s1_paid", segs2)
+        self.assertNotIn("s3_paid", segs2)
+        # 主线不受影响
+        self.assertEqual(segs2, ["s1", "s2", "s3"])
+
+    def test_cost_is_not_a_threshold(self):
+        """口径⑥：50 声望的付费分支照走（不读钱包）。"""
+        tracks = self._tracks()
+        segs, _ = ap.reachable_segments(
+            tracks, "s0", available=lambda alt: True)
+        self.assertIn("s1_paid", segs)
+        self.assertIn("s3_paid", segs)
+
+    def test_broken_link_cuts_the_rest(self):
+        """口径⑤：中间缺一环 ⇒ 后续段不可达。"""
+        tracks = {
+            "c1": {"s0": {"default_segment": "s1", "alternatives": []}},
+            # s1 在 c2 里没有任何轨道 ⇒ 链断
+            "c2": {"s_other": {"default_segment": "s2", "alternatives": []}},
+            "c3": {"s2": {"default_segment": "s3", "alternatives": []}},
+        }
+        segs, _ = ap.reachable_segments(tracks, "s0", available=lambda a: True)
+        self.assertEqual(segs, ["s1"])
+
+    def test_free_branch_with_token_replaces_default(self):
+        """免费 + 有 token ⇒ **顶替**主线；主线那段进 `skipped`。"""
+        tracks = {
+            "c1": {"s0": {"default_segment": "s1",
+                          "alternatives": [
+                              {"segment": "s1_free", "cost": 0,
+                               "tokens": [["overlord", "caen"]]}]}},
+            "c2": {"s1": {"default_segment": "s2", "alternatives": []},
+                   "s1_free": {"default_segment": "s2_free",
+                               "alternatives": []}},
+        }
+        segs, skipped = ap.reachable_segments(
+            tracks, "s0",
+            available=lambda alt: ap.alt_available(
+                alt, player_tokens=[("overlord", "caen")]))
+        self.assertIn("s1_free", segs)
+        self.assertIn("s2_free", segs)
+        self.assertNotIn("s1", segs)
+        self.assertNotIn("s2", segs)
+        self.assertEqual([s["segment"] for s in skipped], ["s1"])
+        self.assertEqual(skipped[0]["replaced_by"], "s1_free")
+        self.assertEqual(skipped[0]["tokens"], (("overlord", "caen"),))
+
+    def test_multiple_free_branches_only_last_is_offered(self):
+        """同轨多个免费分支都满足 token ⇒ 游戏只提供**最后一个**。
+
+        依据：`Campaign.get_front_plans`（`campaign.py:497-499` 与 `508-511`）
+        的循环**不 break** ⇒ `default_segment` 最终被**最后一个**
+        「`cost == 0` 且 `_has_tokens`」的分支顶替；而 `get_front_plans`
+        只返回**一个**默认计划 ⇒ 其余免费分支游戏根本不提供（UI 不可达）。
+
+        ⚠️ 真实数据里没有「同轨 ≥2 个免费分支」（实测 24 个分支，
+        最多 1 免费 + 1 付费），本用例锁的是**字节码规则**本身。
+        """
+        tracks = {
+            "c1": {"s0": {"default_segment": "s1", "alternatives": [
+                {"segment": "s1_freeA", "cost": 0,
+                 "tokens": [["overlord", "caen"]]},
+                {"segment": "s1_freeB", "cost": 0,
+                 "tokens": [["overlord", "caen"]]},
+            ]}},
+            "c2": {"s1": {"default_segment": "s2", "alternatives": []},
+                   "s1_freeA": {"default_segment": "s2_freeA",
+                                "alternatives": []},
+                   "s1_freeB": {"default_segment": "s2_freeB",
+                                "alternatives": []}},
+        }
+        segs, skipped = ap.reachable_segments(
+            tracks, "s0",
+            available=lambda alt: ap.alt_available(
+                alt, player_tokens=[("overlord", "caen")]))
+        self.assertIn("s1_freeB", segs)
+        self.assertIn("s2_freeB", segs)
+        self.assertNotIn("s1_freeA", segs)
+        self.assertNotIn("s2_freeA", segs)
+        self.assertNotIn("s1", segs)
+        self.assertEqual([s["segment"] for s in skipped], ["s1"])
+        self.assertEqual(skipped[0]["replaced_by"], "s1_freeB")
+
+    def test_multiple_free_branches_only_available_ones_count(self):
+        """有 token 的免费分支里取最后一个；没 token 的不参与。"""
+        tracks = {
+            "c1": {"s0": {"default_segment": "s1", "alternatives": [
+                {"segment": "s1_freeA", "cost": 0,
+                 "tokens": [["overlord", "caen"]]},
+                {"segment": "s1_freeB", "cost": 0,
+                 "tokens": [["overlord", "pegasus"]]},
+            ]}},
+        }
+        segs, skipped = ap.reachable_segments(
+            tracks, "s0",
+            available=lambda alt: ap.alt_available(
+                alt, player_tokens=[("overlord", "caen")]))
+        self.assertEqual(segs, ["s1_freeA"])
+        self.assertEqual([s["replaced_by"] for s in skipped], ["s1_freeA"])
+
+    def test_free_branch_without_token_keeps_default(self):
+        tracks = {
+            "c1": {"s0": {"default_segment": "s1",
+                          "alternatives": [
+                              {"segment": "s1_free", "cost": 0,
+                               "tokens": [["overlord", "caen"]]}]}},
+        }
+        segs, skipped = ap.reachable_segments(
+            tracks, "s0",
+            available=lambda alt: ap.alt_available(alt, player_tokens=[]))
+        self.assertEqual(segs, ["s1"])
+        self.assertEqual(skipped, [])
+
+    def test_paid_branch_is_additive(self):
+        """付费分支**不顶替**主线 ⇒ 两条都算。"""
+        tracks = self._tracks()
+        segs, skipped = ap.reachable_segments(
+            tracks, "s0", available=lambda alt: True)
+        self.assertIn("s1", segs)
+        self.assertIn("s1_paid", segs)
+        self.assertEqual(skipped, [])
+
+    def test_starts_at_conference_holding_prev_segment(self):
+        """从「轨道键含当前段」的那场会议开始 ⇒ 更早的分支不算。"""
+        tracks = {
+            "c1": {"s0": {"default_segment": "s1",
+                          "alternatives": [{"segment": "s1_alt", "cost": 0,
+                                            "tokens": []}]}},
+            "c2": {"s1": {"default_segment": "s2", "alternatives": []}},
+        }
+        segs, _ = ap.reachable_segments(tracks, "s1", available=lambda a: True)
+        self.assertEqual(segs, ["s2"])
+
+    def test_unknown_start_segment_yields_nothing(self):
+        tracks = self._tracks()
+        segs, _ = ap.reachable_segments(tracks, "nope",
+                                        available=lambda a: True)
+        self.assertEqual(segs, [])
+
+    def test_default_available_means_upper_bound(self):
+        """`available=None` ⇒ 所有分支都算（上界）。"""
+        tracks = self._tracks()
+        segs, _ = ap.reachable_segments(tracks, "s0")
+        self.assertIn("s1_paid", segs)
+
+
 class TestVariantSelection(unittest.TestCase):
     """变体判定（游戏 `_Segment.variant_to_play` 的口径）。
 
@@ -737,6 +995,7 @@ class TestPublicSurface(unittest.TestCase):
                      "player_faction_of", "faction_of_unit_type",
                      "tokens_list_2_dict", "select_variant", "branch_segments",
                      "variant_roster_ids", "variant_roster_unit_ids",
+                     "alt_available", "reachable_segments",
                      "AppearanceReport", "future_appearances"):
             self.assertTrue(hasattr(ap, name), name)
 

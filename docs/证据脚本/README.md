@@ -51,6 +51,32 @@ python 证据脚本\e126_unicode.py
 3. **探针必须自证只读** ⇒ 用 `_guard.guard_readonly([...], fn)`
    （跑前跑后对目标目录做快照比对，不一致**立刻中止并报告**）。
 
+### 守卫范围（2026-12-06 收窄，用户拍板）
+
+原先守**整个**游戏安装目录，但这个目录是**兄弟 mod 项目的开发现场**：
+实测有安装器在运行期间往 `lib/uoc2/state/game/` 写 `undo_*.pyc` /
+`mod_bootstrap.pyc` / `preview_*.pyc`（`CreationTime` 落在我们的运行窗口内、
+`LastWriteTime` 保留自 mod 构建时间）⇒ 守卫被**外部**改动触发，套件无辜变红。
+
+⇒ **严格集合**（被改就失败）= 我们真正会碰、且碰坏就不可逆的东西：
+
+* `_packages/*/data/campaigns` —— 战役数据（事故现场）；
+* `lib/tools` —— `SerializationDirectory` 自己的代码；
+* `lib/uoc2/state/{campaign,scenario,gamelike}` —— 我们 import 的战役代码。
+
+其余（`lib/uoc2/state/game/**` 等 mod 领地）**只记录、不失败**。
+
+⚠️ **守卫靠 mtime 判定**：「刚建的文件立刻覆写」可能落在同一个时钟 tick 内
+⇒ mtime 不变 ⇒ 检测不到（2026-12-06 全量跑时实测偶发）。自测用例因此显式
+`os.utime` 推后时间戳；探针若要自证只读，**不能**只依赖「改动一定看得见」。
+
+⚠️ **`[守卫提示]` 文案带目标目录**（2026-12-06 修）：自测用例
+`TestReadOnlyGuardScope::test_mod_territory_change_does_not_fail` 在**临时目录**
+里改 `undo_action.pyc` 来证明「mod 领地只提示不失败」，旧文案没写目标是哪个目录
+⇒ 看起来像**真实游戏安装目录**被改了。取证：外部 50ms 轮询 1689 次
+stat（mtime/ctime/size）零变化 + 文件 SHA256 不变 + 游戏目录 45 分钟内无任何
+新 mtime ⇒ 游戏目录**没被碰**，是自测用例自己打印的。
+
 ### 怎么用
 
 ```python
@@ -79,6 +105,7 @@ def _main_inner():
 | `e174_vs_neighbor.py` | 与隔壁研究对照（58/58） |
 | `e175_guard_selftest.py` | 只读守卫自检（5 项） |
 | `e176_variant_three_files.py` | **变体名册三文件**与游戏真值对拍（108/108；只 `units.yml` 的旧口径 90/108 不一致） |
+| `e177_front_plans_offering.py` | 分支「玩家到底能选哪些计划」—— `Campaign.get_front_plans` 逐点对拍（**2259 组、0 不一致**；数据层 0 不一致） |
 
 `tests/test_appearances_real.py` 用类级 mixin `ReadOnlyGameDirMixin` 守护
 （`addCleanup` ⇒ 即使用例 `skipTest` 也会比对）。
