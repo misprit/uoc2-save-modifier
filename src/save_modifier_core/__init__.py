@@ -32,6 +32,7 @@ from __future__ import annotations
 from . import catalog
 from . import campaigns
 from . import locale
+from .appearances import AppearanceReport, future_appearances
 from .capabilities import Capabilities
 from .campaigns import (CampaignData, CampaignIndex, CampaignPosition,
                         Conference, Scenario, ScenarioRoster, StoreListing)
@@ -49,6 +50,7 @@ from .plan import FileChange, Plan, ValidationResult, plan_edit, validate
 from .undo import UndoRecord, UndoResult, stack_path_for
 
 __all__ = [
+    "AppearanceReport",
     "Capabilities",
     "CampaignData",
     "CampaignIndex",
@@ -82,6 +84,7 @@ __all__ = [
     "campaigns",
     "catalog",
     "commit",
+    "future_appearances",
     "list_saves",
     "locale",
     "make_backup",

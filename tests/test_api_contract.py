@@ -124,7 +124,10 @@ class TestPackageSurface(unittest.TestCase):
     """核心包的公开名单 —— 新增公开 API 必须先改这里。"""
 
     # ⚠️ 2026-11-18 U18：新增战役只读层的公开 API（`campaigns` 模块）。
+    # ⚠️ 2026-12-06 U201：新增「单位后续还会登场几次」的只读层
+    #    （`appearances` 模块）。
     EXPECTED = {
+        "AppearanceReport",
         "Capabilities", "CampaignData", "CampaignIndex", "CampaignPosition",
         "RuinedCity",
         "CardView", "CardWhitelist", "Catalog", "CommitResult", "Conference",
@@ -133,7 +136,8 @@ class TestPackageSurface(unittest.TestCase):
         "StoreEntryView",
         "StoreListing", "TranslationStore", "UNSET", "UndoRecord", "UndoResult",
         "UnitType", "UnitView", "ValidationResult", "View",
-        "campaigns", "catalog", "commit", "list_saves", "locale",
+        "campaigns", "catalog", "commit", "future_appearances",
+        "list_saves", "locale",
         "make_backup", "open_save", "plan_edit", "resolve_save_id",
         "stack_path_for", "validate",
     }
