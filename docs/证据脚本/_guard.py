@@ -19,7 +19,10 @@
 1. `read_only_dir(path)` / `read_only_subdir(obj, path)`
    —— 构造游戏的序列化对象时**强制显式 `mode='r'`**，
    不依赖默认值（默认就是事故的根因）。
-2. `snapshot(path)` —— 对目录做**快照**（文件数 + 总大小 + mtime 集合）。
+2. `snapshot(path)` —— 对目录做**快照**（文件数 + 总大小 +
+   每个文件的 `(mtime, size)`）。
+   ⚠️ **必须比大小**：实测「刚建的文件立刻覆写」有 188/200 的概率落在
+   同一个时钟 tick 内 ⇒ mtime 不变，只比 mtime 会漏检。
 3. `guard_readonly(paths, fn)` —— 跑前跑后比对快照，
    **不一致立刻抛异常并报告**（说明探针改动了它声称只读的东西）。
 
@@ -42,13 +45,13 @@ from typing import Callable, Iterable
 # ---------------------------------------------------------------- 快照
 
 def snapshot(path: str) -> dict:
-    """对目录做快照：文件数 / 总大小 / (相对路径, mtime) 集合。
+    """对目录做快照：文件数 / 总大小 / `(相对路径, (mtime, size))` 集合。
 
     ⚠️ 目录不存在时返回空快照（**不报错**）——
        调用方可以据此判断「目标本来就不在」。
     """
     path = os.path.abspath(path)
-    files: dict[str, float] = {}
+    files: dict[str, tuple[float, int]] = {}
     total = 0
     if os.path.isdir(path):
         for dirpath, dirnames, filenames in os.walk(path):
@@ -60,14 +63,22 @@ def snapshot(path: str) -> dict:
                     st = os.stat(full)
                 except OSError:
                     continue
-                files[rel] = st.st_mtime
+                files[rel] = (st.st_mtime, st.st_size)
                 total += st.st_size
     return {"path": path, "exists": os.path.isdir(path),
             "count": len(files), "size": total, "files": files}
 
 
+def _mtime_of(v):
+    """快照值里的 mtime（兼容旧的裸 float 与新的 `(mtime, size)`）。"""
+    return v[0] if isinstance(v, tuple) else v
+
+
 def diff_snapshots(before: dict, after: dict) -> list[str]:
-    """两份快照的差异描述（空列表 = 没变）。"""
+    """两份快照的差异描述（空列表 = 没变）。
+
+    ⚠️ 同时比对 **mtime 与大小**；`mtime` 未变但大小变了也报「改写」。
+    """
     out: list[str] = []
     bf, af = before.get("files", {}), after.get("files", {})
     if before.get("exists") != after.get("exists"):
@@ -75,13 +86,21 @@ def diff_snapshots(before: dict, after: dict) -> list[str]:
                                               after.get("exists")))
     added = sorted(set(af) - set(bf))
     removed = sorted(set(bf) - set(af))
-    changed = sorted(k for k in set(bf) & set(af) if bf[k] != af[k])
+    common = set(bf) & set(af)
+    changed = sorted(k for k in common if bf[k] != af[k])
+    # 「mtime 未变但大小变了」单独报：这是同 tick 内改写的特征
+    size_only = sorted(k for k in changed
+                       if _mtime_of(bf[k]) == _mtime_of(af[k]))
+    mtime_only = [k for k in changed if k not in set(size_only)]
     if added:
         out.append("新增 %d 个：%s" % (len(added), added[:10]))
     if removed:
         out.append("**删除 %d 个**：%s" % (len(removed), removed[:10]))
-    if changed:
-        out.append("修改 %d 个：%s" % (len(changed), changed[:10]))
+    if mtime_only:
+        out.append("修改 %d 个：%s" % (len(mtime_only), mtime_only[:10]))
+    if size_only:
+        out.append("改写 %d 个（**mtime 未变但大小变了**）：%s"
+                   % (len(size_only), size_only[:10]))
     return out
 
 
