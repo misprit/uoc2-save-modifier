@@ -561,6 +561,12 @@ def main() -> int:
             break
         time.sleep(0.5)
 
+    # ⚠️ **全新 profile 首次启动时 Edge 会另开首启标签页** ⇒ 修改器页面退到后台
+    #    ⇒ 后台标签页的定时器被节流（1s 一次；隐藏 5 分钟后 1 分钟一次）
+    #    ⇒ 走查里几十个 sleep 全被拉长，整段超 600s 上限（实测两次超时）。
+    #    ⇒ 开存档前 + 走查前各把页面提到前台一次。
+    cdp_send(ws, "Page.bringToFront")
+
     cdp_eval(ws, """
       (async () => {
         const sleep = ms => new Promise(r=>setTimeout(r,ms));
@@ -580,6 +586,7 @@ def main() -> int:
 
     # ⚠️ **走查脚本比单步评测慢得多**（几十步 × 每步 sleep + 重渲染）
     # ⇒ 120s 的默认上限不够，整段会**一步结果都拿不到**（只回一个 timeout）。
+    cdp_send(ws, "Page.bringToFront")
     log = cdp_eval(ws, WALK, timeout=600)
     print("=== 走查步骤 ===")
     if isinstance(log, dict):
