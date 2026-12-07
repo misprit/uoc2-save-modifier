@@ -1404,6 +1404,50 @@ class TestRouteApi(WebGuiTestBase):
             self.assertIn("id", row)
             self.assertIn("count", row)
 
+    def test_route_graph_scenes_carry_status(self):
+        """每个关卡都要带状态（已打完 / 进行中 / 未开始）+ 段内位置。"""
+        sid = self._save_id()
+        d = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        self.assertNotIn("error", d, d.get("error"))
+        self.assertIn("in_battle", d)
+        self.assertIn("current_scenario", d)
+        self.assertIn("segment_finished", d)
+        n_current = 0
+        for fname, g in (d.get("fronts") or {}).items():
+            self.assertIn("situation_idx", g, fname)
+            for node, info in (g.get("node_info") or {}).items():
+                for sc in (info.get("scenes") or []):
+                    self.assertIn(sc.get("status"),
+                                  ("started", "current", "future"),
+                                  "%s/%s 的关卡 %s 状态不对"
+                                  % (fname, node, sc.get("id")))
+                    if sc["status"] == "current":
+                        n_current += 1
+                        self.assertEqual(sc["id"], d["current_scenario"])
+        if d["in_battle"]:
+            self.assertEqual(n_current, 1, "有且只有当前这一关是「进行中」")
+        else:
+            self.assertEqual(n_current, 0)
+
+    def test_route_stats_appeared_and_warn(self):
+        """登场表要有「已登场」列；标红行必须是剩余 0 且置顶。"""
+        sid = self._save_id()
+        front, r = self._resolve_first_route(sid)
+        st = self.post("/api/route-stats", {"save_id": sid, "routes": {front: r}})
+        self.assertNotIn("error", st, st.get("error"))
+        self.assertIn("in_battle", st)
+        for row in st["counts"]:
+            self.assertIn("appeared", row)
+            self.assertIn("warn", row)
+            self.assertGreaterEqual(int(row["appeared"]), 0)
+            if row["warn"]:
+                self.assertEqual(int(row["count"]), 0,
+                                 "标红行必须剩余 0 次：%r" % (row,))
+        warn_pos = [i for i, row in enumerate(st["counts"]) if row["warn"]]
+        if warn_pos:
+            self.assertEqual(max(warn_pos), len(warn_pos) - 1,
+                             "标红行要置顶")
+
     def _resolve_first_route(self, sid):
         """点最远的终点（遇分叉选第一个）⇒ 返回 (front, 路线结果)。"""
         g = self.get_json("/api/route-graph?save_id=" + _quote(sid))

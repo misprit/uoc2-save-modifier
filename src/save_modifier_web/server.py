@@ -1848,6 +1848,9 @@ def api_route_graph(save_id: str) -> dict:
             _pick = None
 
         _lang = ui_language()
+        # 逐关卡状态（`games/` = 已开始，含当前战斗）+ 段内位置
+        _prog = ap.campaign_progress(save)
+        _sst = ap.scenario_status(save)
         fronts: dict[str, dict] = {}
         for front, g in graphs.items():
             segs = (ap._save_front_segments(save, front)
@@ -1868,7 +1871,8 @@ def api_route_graph(save_id: str) -> dict:
                             _v = _localize_name(_tr2, cid, sid=sc)
                             if _v:
                                 nm = _v
-                        scenes.append({"id": sc, "name": nm})
+                        scenes.append({"id": sc, "name": nm,
+                                       "status": _sst.get(sc, "future")})
                 _key = seg_names.get(node, "")
                 node_info[node] = {"scenes": scenes,
                                    "name": _display_name(_pick, _key),
@@ -1896,8 +1900,13 @@ def api_route_graph(save_id: str) -> dict:
             _fd = ((main.get("in_state") or {}).get("fronts") or {}).get(front) or {}
             item["played"] = [str(x) for x in (_fd.get("played_segments") or ())]
             item["current"] = (str(_fd["segment"]) if _fd.get("segment") else None)
+            item["situation_idx"] = ((_prog["fronts"].get(str(front)) or {})
+                                      .get("situation_idx"))
             fronts[front] = item
-        return _jsonable({"campaign_id": cid, "fronts": fronts})
+        return _jsonable({"campaign_id": cid, "fronts": fronts,
+                          "current_scenario": _prog["current_scenario"],
+                          "in_battle": bool(_prog["current_scenario"]),
+                          "segment_finished": _prog["segment_finished"]})
 
 
 def api_route_resolve(payload: dict) -> dict:
@@ -1956,10 +1965,31 @@ def api_route_stats(payload: dict) -> dict:
             _pick = None
         ukeys = _unit_name_keys(save, cdir)
         seg_keys: dict = {}
-        counts = sorted(({"id": int(k), "count": int(v),
-                          "name": _display_name(_pick, ukeys.get(int(k), ""))}
-                         for k, v in (rep.counts or {}).items()),
-                        key=lambda x: (-x["count"], x["id"]))
+        # ---- 已登场次数（含当前战斗）+ 标红候选（只读，口径见 appearances）----
+        _appeared: dict = {}
+        try:
+            _appeared = ap.past_appearances(save, paths=paths)
+        except Exception:
+            _appeared = {}
+        _warn_ids: set = set()
+        if rep.current_scenario:
+            try:
+                _warn_ids = ap.current_scenario_player_units(save, paths=paths)
+            except Exception:
+                _warn_ids = set()
+        _remaining = {int(k): int(v) for k, v in (rep.counts or {}).items()}
+        # 剩余 0 的单位不在 `rep.counts` 里 ⇒ 标红候选要**补进表里**，否则看不见
+        _ids = set(_remaining) | {int(i) for i in _warn_ids
+                                 if not _remaining.get(int(i))}
+        counts = [{"id": uid,
+                   "count": _remaining.get(uid, 0),
+                   "appeared": int(_appeared.get(uid, 0)),
+                   "warn": bool(uid in _warn_ids and not _remaining.get(uid)),
+                   "name": _display_name(_pick, ukeys.get(uid, ""))}
+                  for uid in _ids]
+        # 标红行置顶（要玩家动手的），其余按剩余降序、已登场降序、id 升序
+        counts.sort(key=lambda x: (not x["warn"], -x["count"],
+                                   -x["appeared"], x["id"]))
         skipped = []
         for x in rep.skipped_segments:
             row = dict(x)
@@ -1976,6 +2006,7 @@ def api_route_stats(payload: dict) -> dict:
             "campaign_id": rep.campaign_id,
             "player_faction": rep.player_faction,
             "current_scenario": rep.current_scenario,
+            "in_battle": bool(rep.current_scenario),
             "counts": counts,
             "scenarios": list(rep.scenarios),
             "skipped_segments": skipped,

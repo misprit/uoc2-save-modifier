@@ -705,6 +705,13 @@ table.spec-tbl .spin{font-size:16px;padding:4px 9px;min-width:40px}
 .rgsvg .rgn text{font-size:11px;fill:var(--text);pointer-events:none;
   font-family:var(--mono)}
 .rgsvg .rgn .t2{fill:var(--muted);font-size:10px;font-family:inherit}
+/* 现在正停在的段：底色 + 左侧竖条（不抢路线/目标的描边） */
+.rgsvg .rgn.current rect{fill:var(--accent-light)}
+.rgsvg .rgn .curbar{fill:var(--accent-dark)}
+/* 右上角「已打/总数」 */
+.rgsvg .rgn .t3{font-size:10px;fill:var(--muted);text-anchor:end}
+/* 本关出场后不再登场的单位（要玩家动手的） */
+.rlist tr.warn td{color:var(--danger);font-weight:600}
 .rgsel{margin-top:8px;font-size:12px;line-height:1.7}
 .rgsel .rgx{color:var(--accent-dark);cursor:pointer;margin-left:6px}
 .rgstats{margin-top:10px}
@@ -5394,13 +5401,28 @@ function rgSVG(front, g){
     const p = P.pos[n];
     if(!p) return;
     const info = (g.node_info || {})[n] || {};
-    const scenes = (info.scenes || []).map(function(x){ return x.name || x.id; })
-                                        .join(" / ");
+    const scs = info.scenes || [];
+    /* 逐关卡状态：✓已打完 / ▶进行中 / ·未开始（服务端给 status） */
+    const doneN = scs.filter(function(x){ return x.status === "started"
+                                             || x.status === "current"; }).length;
+    const mark = function(x){ return x.status === "current" ? "▶"
+                              : (x.status === "started" ? "✓" : "·"); };
+    const scenes = scs.map(function(x){ return mark(x) + (x.name || x.id); })
+                         .join(" ");
+    const isCur = (g.current === n);
+    const badge = scs.length
+      ? ((isCur ? "▶" : "") + doneN + "/" + scs.length) : "";
+    const tipLines = scs.map(function(x){
+      const st = x.status === "current" ? L("进行中")
+               : (x.status === "started" ? L("已打完") : L("未开始"));
+      return mark(x) + " " + st + "：" + (x.name || x.id);
+    });
     const incoming = (g.edges || []).filter(function(e){ return e.to === n; });
     const allOff = incoming.length > 0
       && incoming.every(function(e){ return !e.available; });
     let cls = "rgn";
     if(played[n]) cls += " played";
+    if(isCur) cls += " current";
     if(g.start === n) cls += " start";
     if(onRoute[n]) cls += " on";
     if(RG.targetFront === front && RG.target === n) cls += " target";
@@ -5409,9 +5431,15 @@ function rgSVG(front, g){
     const title = info.name || n;   /* 段名；段 id 留在悬停提示里 */
     boxes += '<g class="' + cls + '" transform="translate(' + p.x + ',' + p.y + ')"'
       + ' onclick="rgPick(\'' + jsq(front) + '\',\'' + jsq(n) + '\')">'
-      + '<title>' + esc(info.name ? info.name + " · " + n : n) + '</title>'
+      + '<title>' + esc((info.name ? info.name + " · " + n : n)
+                        + (tipLines.length ? "\n" + tipLines.join("\n") : "")) + '</title>'
       + '<rect width="' + RG_NODE_W + '" height="' + RG_NODE_H + '" rx="6"></rect>'
-      + '<text class="t1" x="8" y="17">' + esc(rgFit(title, RG_NODE_W - 14, 11, 0.6)) + '</text>'
+      + (isCur ? '<rect class="curbar" x="0" y="0" width="4" height="'
+                  + RG_NODE_H + '" rx="2"></rect>' : '')
+      + '<text class="t1" x="8" y="17">'
+      + esc(rgFit(title, RG_NODE_W - 14 - (badge ? 34 : 0), 11, 0.6)) + '</text>'
+      + (badge ? '<text class="t3" x="' + (RG_NODE_W - 8) + '" y="17">'
+                 + esc(badge) + '</text>' : '')
       + '<text class="t2" x="8" y="33">' + esc(rgFit(scenes || "—", RG_NODE_W - 14, 10, 0.55)) + '</text>'
       + '</g>';
   });
@@ -5458,10 +5486,15 @@ function rgStatsHTML(){
   ((VIEW && VIEW.units) || []).forEach(function(u){
     names[u.id] = u.name_cn || u.name_brief || (L("单位 ") + u.id);
   });
+  const warnTip = L("本关后不再登场：可拆特种兵 / 回收兵力");
+  let warnN = 0;
   const rows = (st.counts || []).map(function(r){
-    return '<tr><td>' + esc(r.name || names[r.id] || (L("单位 ") + r.id)) + '</td>'
-      + '<td class="dim">' + r.id + '</td>'
-      + '<td class="n">' + r.count + '</td></tr>';
+    if(r.warn) warnN++;
+    return '<tr' + (r.warn ? ' class="warn" title="' + esc(warnTip) + '"' : '') + '>'
+      + '<td>' + esc(r.name || names[r.id] || (L("单位 ") + r.id)) + '</td>'
+      + '<td class="n">' + (r.appeared || 0) + '</td>'
+      + '<td class="n">' + r.count + '</td>'
+      + '<td class="dim">' + r.id + '</td></tr>';
   }).join("");
   const skipped = (st.skipped_segments || []).map(function(x){
     return '<span title="' + esc(x.segment + " → " + x.replaced_by) + '">'
@@ -5470,12 +5503,17 @@ function rgStatsHTML(){
   }).join("；");
   return '<div class="rgstats">'
     + '<div class="storetitle">'
-    + L2("后续登场次数 · {0} 个单位", (st.counts || []).length) + '</div>'
+    + L2("登场次数 · {0} 个单位", (st.counts || []).length) + '</div>'
+    + (st.in_battle ? '' : '<div class="rghint">' + L("当前不在战斗中")
+                                     + '</div>')
     + '<div class="scrollbox rgstatbox"><table class="rlist"><thead><tr><th>'
-    + L("单位") + '</th><th>' + L("id") + '</th><th>' + L("次数")
+    + L("单位") + '</th><th>' + L("已登场") + '</th><th>' + L("剩余")
+    + '</th><th>' + L("id")
     + '</th></tr></thead><tbody>'
-    + (rows || L('<tr><td colspan="3" class="dim">（没有单位）</td></tr>'))
+    + (rows || L('<tr><td colspan="4" class="dim">（没有单位）</td></tr>'))
     + '</tbody></table></div>'
+    + (warnN ? '<div class="rghint" style="color:var(--danger)">' + esc(warnTip)
+              + '</div>' : '')
     + (skipped ? '<div class="rghint" style="color:var(--warn)">' + skipped
                 + '</div>' : '')
     + '</div>';

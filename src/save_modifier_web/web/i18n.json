@@ -900,7 +900,15 @@
   "这个存档没有可用的战线路线图": "This save has no usable front route map",
   "这个终点有多个前驱：点高亮的候选前驱二选一。": "This endpoint has several predecessors: click a highlighted candidate to pick one.",
   "（成本 {0}）": " (cost {0})",
-  "（不可选：{0}）": " (unavailable: {0})"
+  "（不可选：{0}）": " (unavailable: {0})",
+  "登场次数 · {0} 个单位": "Appearances · {0} units",
+  "已登场": "Appeared",
+  "剩余": "Remaining",
+  "已打完": "Finished",
+  "进行中": "In progress",
+  "未开始": "Not started",
+  "本关后不再登场：可拆特种兵 / 回收兵力": "Never appears again after this battle — strip its specialists / reclaim its strength",
+  "<tr><td colspan=\"4\" class=\"dim\">（没有单位）</td></tr>": "<tr><td colspan=\"4\" class=\"dim\">(no units)</td></tr>"
  },
  "errors": {
   "目标 {arg0} 不能重置：{arg1}": "objective {arg0} cannot be reset: {arg1}",

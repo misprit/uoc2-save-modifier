@@ -1341,6 +1341,184 @@ def campaign_unit_name_keys(campaign_dir) -> dict[int, str]:
     return out
 
 
+# ---------------------------------------------------------------- 进度 / 已登场
+#
+# ⚠️ 全部**只读**；一个现有签名都没改（`docs/核心库调用说明.md` 的签名被测试冻结）。
+# ⚠️ `games/<场景>/` 是「**已开始**」而不是「已打完」—— 实测 4 个存档：
+#    在战斗中的存档，`in_state.scenario` 一定也在 `games/` 里
+#    ⇒ 判「已打完 / 进行中」必须再对上 `in_state.scenario`。
+
+
+def started_scenarios(save) -> list[str]:
+    """存档里**已开始**过的关卡 id（`games/<场景>/` 目录名，含当前战斗）。"""
+    return list(_save_game_dirs(save))
+
+
+def campaign_progress(save) -> dict[str, Any]:
+    """当前进度（只读）。
+
+    返回
+    ----
+    ``{"current_scenario", "segment_finished", "completed", "lost_scenario",
+       "fronts": {战线: {"segment", "situation_idx", "played_segments"}}}``
+
+    `situation_idx` = **段内第几关**（0 基，指向该段 `situations` 的第几项）。
+    实测：法国线 ``[[], ["overlord"], ["bocage"], ["normandy_breakout"]]``
+    + ``situation_idx=1`` ⇒ 当前关卡正是 `overlord`；这一节打完后
+    ``situation_idx=3`` 且 ``segment_finished=True``。
+    """
+    try:
+        main = save.root_main() or {}
+    except Exception:
+        main = {}
+    in_state = main.get("in_state") or {}
+    if not isinstance(in_state, Mapping):
+        in_state = {}
+    fronts: dict[str, dict[str, Any]] = {}
+    for front, fd in (in_state.get("fronts") or {}).items():
+        if not isinstance(fd, Mapping):
+            continue
+        _idx = fd.get("situation_idx")
+        fronts[str(front)] = {
+            "segment": (str(fd["segment"]) if fd.get("segment") else None),
+            "situation_idx": (_idx if isinstance(_idx, int)
+                              and not isinstance(_idx, bool) else None),
+            "played_segments": [str(x) for x in (fd.get("played_segments") or ())],
+        }
+    _cur = in_state.get("scenario")
+    _lost = in_state.get("lost_scenario")
+    return {
+        "current_scenario": (str(_cur) if _cur else None),
+        "segment_finished": bool(in_state.get("segment_finished")),
+        "completed": bool(in_state.get("completed")),
+        "lost_scenario": (str(_lost) if _lost else None),
+        "fronts": fronts,
+    }
+
+
+def scenario_status(save) -> dict[str, str]:
+    """**已开始**的关卡 id → 状态（``"current"`` / ``"started"``）。
+
+    没出现在返回里的关卡 id = **未开始**（调用方自行当 ``future``）。
+    """
+    cur = campaign_progress(save)["current_scenario"]
+    out: dict[str, str] = {}
+    for sc in started_scenarios(save):
+        out[sc] = "current" if (cur and sc == cur) else "started"
+    return out
+
+
+def _save_root_units(save) -> list:
+    """存档根 `units.yml`（玩家当前部队）。取不到 ⇒ 空列表。"""
+    ru = getattr(save, "root_units", None)
+    if callable(ru):
+        try:
+            d = ru()
+            if isinstance(d, list):
+                return d
+        except Exception:
+            pass
+    getter = getattr(save, "read_yaml", None)
+    if callable(getter):
+        try:
+            d = getter("units.yml")
+            if isinstance(d, list):
+                return d
+        except Exception:
+            pass
+    return []
+
+
+def _progress_context(save, paths=None, data=None):
+    """(paths, 战役目录, 玩家单位 id 集合)；缺游戏包 / 缺字段 ⇒ 降级不抛。
+
+    ⚠️ `data` 只是**签名对称**（与 `future_appearances` 一致），这里用不到
+    `CampaignData` —— 不构造它，省掉一次游戏包扫描。
+    """
+    from .paths import CorePaths
+
+    paths = paths or CorePaths.discover()
+    try:
+        main = save.root_main() or {}
+    except Exception:
+        main = {}
+    campaign_id = str(main.get("campaign_id") or "") or None
+    if not campaign_id:
+        return paths, None, set()
+    campaign_dir = _find_campaign_dir(paths, campaign_id)
+    if campaign_dir is None:
+        return paths, None, set()
+    type_table = _unit_type_table(paths)
+    player_ids = _player_unit_ids(save, type_table,
+                                  player_faction_of(_save_document_main(save)))
+    return paths, campaign_dir, player_ids
+
+
+def past_appearances(save, paths=None, data=None) -> dict[int, int]:
+    """每个玩家单位**已经登场过几次**（**含当前正在打的这一关**）。
+
+    口径（用户 2026-12-07 拍板）
+    --------------------------
+    * 范围 = 存档 `games/<场景>/`（已开始的关卡，含当前战斗）；
+    * 计数 = 按**关卡数**（与 `future_appearances` 同口径）；
+    * 段级升级传播 = **现实已打段 + 当前段**的 `unit_types.yml`
+      （同一个 `count_appearances`）—— 与剩余登场口径一致，两列才不打架。
+
+    ⚠️ `reverted_games` / `lost_scenario` 在实测的 4 个存档里都是空
+    ⇒ 「撤销 / 失败后 `games/` 目录还在不在」**未验证**；按「目录在 = 已开始」处理。
+    """
+    _paths, campaign_dir, player_ids = _progress_context(save, paths, data)
+    if campaign_dir is None or not player_ids:
+        return {}
+    scenario_units: dict[str, set[int]] = {}
+    for sc in started_scenarios(save):
+        ids = scenario_roster_ids(save, campaign_dir, sc)
+        if ids:
+            scenario_units[sc] = ids
+
+    upgrade_pairs: list[tuple[int, int]] = []
+    seen: set[tuple[int, int]] = set()
+    prog = campaign_progress(save)
+    for front, fd in prog["fronts"].items():
+        segs = list(fd.get("played_segments") or ())
+        cur = fd.get("segment")
+        if cur and cur not in segs:
+            segs.append(cur)
+        sut = _segment_unit_types(save, campaign_dir, front)
+        for pair in chain_upgrade_pairs(sut, segs):
+            if pair not in seen:
+                seen.add(pair)
+                upgrade_pairs.append(pair)
+    return count_appearances(scenario_units, player_ids, upgrade_pairs)
+
+
+def current_scenario_player_units(save, paths=None, data=None) -> set[int]:
+    """当前关卡名册里、玩家**现存**的单位 id（标红候选的来源）。
+
+    * 名册 = 当前场景的三文件名册（存档优先），只取玩家阵营；
+    * 「现存」= 存档根 `units.yml` 里还在（根表只装**已登场过**的单位）。
+      ⚠️ 阵亡单位是否由游戏从根表移除**未直接验证** —— 现存判据就是「在根表里」。
+
+    ⚠️ **不能用** `games/<场景>/units.yml`：那是「**已激活**」名单 ——
+      overlord 实测 30 个里 29 个是德军、盟军只落地 1 个。
+    """
+    _paths, campaign_dir, player_ids = _progress_context(save, paths, data)
+    if campaign_dir is None or not player_ids:
+        return set()
+    cur = campaign_progress(save)["current_scenario"]
+    if not cur:
+        return set()
+    roster = scenario_roster_ids(save, campaign_dir, cur)
+    alive: set[int] = set()
+    for u in _save_root_units(save):
+        if isinstance(u, Mapping) and u.get("id") is not None:
+            try:
+                alive.add(int(u["id"]))
+            except (TypeError, ValueError):
+                continue
+    return (roster & player_ids) & alive
+
+
 # ---------------------------------------------------------------- 顶层 API
 
 def future_appearances(save, paths=None, data=None, *,
