@@ -86,6 +86,14 @@ python tools\ui_audit.py http://127.0.0.1:<端口>/?t=<token> 9401 "campaigns%2F
 #      ⇒ 后台标签页定时器被节流（1s 一次；隐藏 5 分钟后 1 分钟一次）⇒ 走查 / 截图
 #      超时或卡住（实测走查整段超 600s、截图 30s 接收超时）。
 #      工具已内置 `Page.bringToFront`；自己写探针时**也要先提到前台**。
+#   ⚠️ **页面 hidden 时真鼠标事件整条被丢弃**（窗口被遮住/最小化 ⇒ `visibilityState=hidden`）
+#      ⇒ `Input.dispatchMouseEvent` 的 mousedown/mouseup/click **到不了文档**，
+#      而 JS 直调一切正常 ⇒ 「真点击」阶段**假红**（2026-12-07 实测）。
+#      工具已内置 `Emulation.setFocusEmulationEnabled`；自己写探针时**也要开**。
+#   ⚠️ **纯 API 探针必须自己发心跳** —— 服务靠**客户端心跳**判活
+#      （`_watch_client` + `GRACE=60`）⇒ 没有任何页面心跳时 60 秒后 `httpd.shutdown()`，
+#      之后的请求**卡住不返回**（socket 仍在监听、进程还在）⇒ 表现为探针超时。
+#      探针里起个 daemon 线程每 5 秒打一次 `/api/ping`（不需要 token）。
 ```
 
 ## 6. 边界

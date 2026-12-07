@@ -540,6 +540,13 @@ def route_real_click_steps(ws, save_id: str = "") -> list:
                    % json.dumps(diag, ensure_ascii=False))
         return out
 
+    # 页面被判成隐藏时真鼠标事件会被整条丢弃 ⇒ 先说清楚，别让人去查代码
+    _vis = ev("(() => document.visibilityState)()", timeout=30)
+    if _vis != "visible":
+        bad("路线路图-真点击前置",
+            "页面 visibilityState=%r ⇒ 真鼠标事件会被丢弃（先让窗口可见）" % _vis)
+        return out
+
     geo = ev("""
       (() => {
         const gs = Array.from(document.querySelectorAll(".rgsvg g.rgn"));
@@ -780,6 +787,13 @@ def main() -> int:
     cdp_eval(ws, "1")
     cdp_send(ws, "Runtime.enable")
     cdp_send(ws, "Log.enable")
+    # ⚠️ 窗口被遮住/最小化时页面是 `visibilityState=hidden`，这时
+    #    `Input.dispatchMouseEvent` 的事件**整条被丢弃**（事件到不了文档，
+    #    捕获监听器一条都收不到）⇒ 「真点击」阶段会**假红**
+    #    （2026-12-07 实测：只有一行 `visibilityState=hidden` 之差）。
+    #    焦点仿真只改可见性/焦点，**不影响 onclick 属性解析** ⇒ 真 bug 照样暴露。
+    cdp_call(ws, "Emulation.setFocusEmulationEnabled", {"enabled": True},
+             timeout=30)
     for _ in range(40):
         info = cdp_eval(ws, "(() => ({has: typeof openSave}))()")
         if isinstance(info, dict) and info.get("has") == "function":
