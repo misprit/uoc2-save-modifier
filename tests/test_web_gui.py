@@ -1540,6 +1540,47 @@ class TestRouteApi(WebGuiTestBase):
         self.assertIn("eur", fronts)
         self.assertFalse(fronts["eur"]["hide"], "北欧有场景，不能隐藏")
 
+    def _save_id_by_battle(self, in_battle):
+        from save_modifier_core import open_save
+        from tests._helpers import pick_save
+
+        def _pred(info):
+            if not info.is_primary:
+                return False
+            with open_save(info.save_id) as save:
+                st = (save.root_main() or {}).get("in_state") or {}
+                return bool(st.get("scenario")) is bool(in_battle)
+
+        return pick_save(
+            _pred,
+            reason="本机没有%s战斗中的存档" % ("" if in_battle else "不在")).save_id
+
+    def test_counts_flag_units_in_current_battle(self):
+        """战斗中：这场战斗里的玩家现存单位 `in_battle=True`，与核心库口径一致。"""
+        from save_modifier_core import open_save
+        from save_modifier_core import appearances as ap
+
+        sid = self._save_id_by_battle(True)
+        st = server.api_route_stats({"save_id": sid, "routes": {}})
+        self.assertTrue(st.get("in_battle"), "这个存档应该在战斗中")
+        with open_save(sid) as save:
+            cur = {int(x) for x in ap.current_scenario_player_units(save)}
+        rows = {int(r["id"]): r for r in st["counts"]}
+        flagged = {i for i, r in rows.items() if r.get("in_battle")}
+        self.assertTrue(flagged, "战斗中存档应该标出本场战斗的单位")
+        self.assertEqual(flagged, cur, "in_battle 必须等于当前关卡名册里的玩家现存单位")
+        for i, r in rows.items():
+            self.assertEqual(
+                bool(r["warn"]), bool(i in cur and int(r["count"]) == 0),
+                "标红口径 = 战斗中的单位且剩余 0（%s）" % i)
+
+    def test_counts_flag_nothing_outside_battle(self):
+        """不在战斗中：没有任何单位被标成 in_battle。"""
+        sid = self._save_id_by_battle(False)
+        st = server.api_route_stats({"save_id": sid, "routes": {}})
+        self.assertFalse(st.get("in_battle"), "这个存档应该不在战斗中")
+        self.assertFalse(any(r.get("in_battle") for r in st["counts"]))
+
     def _resolve_first_route(self, sid):
         """点最远的终点（遇分叉选第一个）⇒ 返回 (front, 路线结果)。"""
         g = self.get_json("/api/route-graph?save_id=" + _quote(sid))

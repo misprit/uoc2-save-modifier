@@ -2000,6 +2000,9 @@ def api_route_stats(payload: dict) -> dict:
                    "count": _remaining.get(uid, 0),
                    "appeared": int(_appeared.get(uid, 0)),
                    "warn": bool(uid in _warn_ids and not _remaining.get(uid)),
+                   # 本场战斗名册里的玩家现存单位（界面要单独分一块；
+                   # 不在战斗中时 `_warn_ids` 是空集 ⇒ 全 False）
+                   "in_battle": bool(uid in _warn_ids),
                    "name": _display_name(_pick, ukeys.get(uid, ""))}
                   for uid in _ids]
         # ---- 跨 ID 转场：按存档事实合并成一行（计数完全沿用游戏算法）----

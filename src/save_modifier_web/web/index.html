@@ -686,6 +686,8 @@ table.spec-tbl .spin{font-size:16px;padding:4px 9px;min-width:40px}
 .rgtitle{font-size:12px;font-weight:700;color:var(--muted);margin:0 0 4px}
 .rgcols{display:flex;gap:18px;align-items:flex-start}
 .rgcols>table{flex:1 1 0;min-width:0}
+.rggrp{margin-bottom:10px}
+.rggrptitle{font-size:12px;font-weight:700;color:var(--muted);margin:6px 0 4px}
 .rghint{font-size:11.5px;color:var(--muted);margin:2px 0 8px;line-height:1.5}
 .rgscroll{overflow:auto;max-height:330px;border:1px solid var(--border);
   border-radius:6px;background:var(--surface-alt)}
@@ -5487,14 +5489,14 @@ function rgStatsHTML(){
   });
   const warnTip = L("本关后不再登场：可拆特种兵 / 回收兵力");
   let warnN = 0;
-  const rows = (st.counts || []).map(function(r){
+  const rowHTML = function(r){
     if(r.warn) warnN++;
     return '<tr' + (r.warn ? ' class="warn" title="' + esc(warnTip) + '"' : '') + '>'
       + '<td>' + esc(r.name || names[r.id] || (L("单位 ") + r.id)) + '</td>'
       + '<td class="n">' + (r.appeared || 0) + '</td>'
       + '<td class="n">' + r.count + '</td>'
       + '<td class="dim">' + r.id + '</td></tr>';
-  });
+  };
   const head = '<thead><tr><th>' + L("单位") + '</th><th>' + L("已登场")
     + '</th><th>' + L("剩余") + '</th><th>' + L("id") + '</th></tr></thead>';
   const table = function(part){
@@ -5503,11 +5505,24 @@ function rgStatsHTML(){
       + '</tbody></table>';
   };
   /* 两栏：左 = 排序后的前半，右 = 后半（标红置顶的仍在最上面） */
-  const half = Math.ceil(rows.length / 2);
-  const body = rows.length
-    ? '<div class="rgcols">' + table(rows.slice(0, half))
-      + table(rows.slice(half)) + '</div>'
-    : table(rows);
+  const twoCols = function(list){
+    const rows = list.map(rowHTML);
+    const half = Math.ceil(rows.length / 2);
+    return '<div class="rgcols">' + table(rows.slice(0, half))
+      + table(rows.slice(half)) + '</div>';
+  };
+  const all = st.counts || [];
+  const battle = all.filter(function(r){ return !!r.in_battle; });
+  const others = all.filter(function(r){ return !r.in_battle; });
+  /* 战斗中：这场战斗里的单位单独一块（优先），其余另一块；不在战斗中就一块 */
+  const group = function(title, list){
+    return '<div class="rggrp"><div class="rggrptitle">' + title + '</div>'
+      + twoCols(list) + '</div>';
+  };
+  const body = st.in_battle
+    ? group(L2("本场战斗中的单位 · {0} 个", battle.length), battle)
+      + group(L2("其余单位 · {0} 个", others.length), others)
+    : twoCols(all);
   const skipped = (st.skipped_segments || []).map(function(x){
     return '<span title="' + esc(x.segment + " → " + x.replaced_by) + '">'
       + L2("跳关：{0}（选了分支 {1}）", esc(x.segment_name || x.segment),
