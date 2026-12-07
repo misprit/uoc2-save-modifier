@@ -13,6 +13,7 @@
 **守则（本文件盯着）**：
 ① 三个 `.scrollbox` 长块都有上限，且**上限是有限值**（不许写回 `max-height:none`）；
    路线路图块用自己的 `.rgscroll` 限高 + 框内滚；
+   （2026-12-07 用户口径：登场次数表改成 `vh` —— 窗口越大显示越多单位，仍是有限值）；
 ② 表格在框里滚 ⇒ 表头吸顶；
 ③ 真的溢出的块，标题栏上出现「↕」提示（没溢出的块**不许**出现）；
 ④ **词表一个字都不许动** —— `L2()` 的模板字面量就是词表 key，
@@ -51,17 +52,27 @@ class TestScrollBoxCss(CampaignScrollTestBase):
         self.assertIn(".scrollbox{overflow:auto}", self.html)
 
     def test_three_blocks_are_capped(self):
-        """三个长块各有上限（名册 / 会议商店 / 登场次数表）。"""
-        for cls in ("rosterbox", "storebox", "rgstatbox"):
+        """三个长块各有上限（名册 / 会议商店 / 登场次数表）。
+
+        登场次数表 2026-12-07 起改成**随窗口高度**（`vh`）—— 用户口径：
+        「单位剩余场次信息卡片纵向太窄了，需要滚轮大量的滚动…让大多数情况能一页显示更多单位」。
+        """
+        for cls in ("rosterbox", "storebox"):
             self.assertRegex(self.html, r"\.scrollbox\.%s\{max-height:\d+px\}" % cls)
+        self.assertRegex(self.html,
+                         r"\.scrollbox\.rgstatbox\{max-height:\d+(?:px|vh)\}")
 
     def test_caps_are_finite_and_small(self):
-        """上限必须是**有限值**，而且不许大到没意义（≤ 420px）。"""
-        caps = re.findall(r"\.scrollbox\.\w+\{max-height:(\d+)px\}", self.html)
-        self.assertEqual(len(caps), 3, "三个块都要有上限")
-        for c in caps:
+        """上限必须是**有限值**，而且不许大到没意义（px ≤ 420；vh ≤ 80）。"""
+        px = re.findall(r"\.scrollbox\.\w+\{max-height:(\d+)px\}", self.html)
+        self.assertEqual(len(px), 2, "名册 / 会议商店两个块用 px 上限")
+        for c in px:
             self.assertGreater(int(c), 0)
             self.assertLessEqual(int(c), 420)
+        vh = re.findall(r"\.scrollbox\.\w+\{max-height:(\d+)vh\}", self.html)
+        self.assertEqual(len(vh), 1, "登场次数表用 vh 上限")
+        self.assertGreater(int(vh[0]), 0)
+        self.assertLessEqual(int(vh[0]), 80)
         m = re.search(r"\.rgscroll\{overflow:auto;max-height:(\d+)px", self.html)
         self.assertIsNotNone(m, "路线路图块也要限高 + 框内滚动")
         self.assertLessEqual(int(m.group(1)), 420)

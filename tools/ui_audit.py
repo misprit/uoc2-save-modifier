@@ -460,7 +460,7 @@ WALK = r"""
        「目前修改废墟功能埋在战役最低下，太难发现了」⇒ 挪到战役第二行）。
        静态断言只比对源码字面量、不验行为（U186 实锤：一条断言把 bug 锁了 46 个 commit）
        ⇒ 这里**真看 DOM 顺序**：废墟块的**上一个兄弟**是路线图块、
-       **下一个兄弟**是两列格子（可选场景 / 总部）。
+       **下一个兄弟**是场景名册块（「可选场景 / 总部」两块已于 2026-12-07 删除）。
        ⚠️ `ruinsBox()` 在**没有废墟时返回空串** ⇒ 存档没废墟就跳过；
           但「有废墟却没渲染出来」是回归 ⇒ 要报错。 */
     await step('战役页-废墟块在路线图下面', async()=>{
@@ -476,8 +476,8 @@ WALK = r"""
       const next = box.nextElementSibling;
       if(!prev || !/路线图|Roadmap/.test(prev.textContent||''))
         throw new Error('废墟块上面不是路线图块（U188 回归）');
-      if(!next || String(next.className).indexOf('cols-wide')<0)
-        throw new Error('废墟块不在「可选场景/总部」两列格子上面（U188 回归）');
+      if(!next || !/场景名册|Scenario roster/.test(next.textContent||''))
+        throw new Error('废墟块不在场景名册块上面（U188 回归）');
       const r = box.getBoundingClientRect();
       if(r.height<=0) throw new Error('废墟块高度为 0（不可见）');
       const pr = prev.getBoundingClientRect();
@@ -591,6 +591,8 @@ def route_real_click_steps(ws, save_id: str = "") -> list:
         g = ev("""(() => { const gs = Array.from(
                     document.querySelectorAll(".rgsvg g.rgn"));
                   const el = gs[%d]; if(!el) return null;
+                  /* 节点可能横向滚出 .rgscroll 框外 ⇒ 真鼠标坐标会落在框外 */
+                  el.scrollIntoView({block:"nearest", inline:"center"});
                   const r = el.getBoundingClientRect();
                   return {cx:r.left + r.width/2, cy:r.top + r.height/2,
                           tip:(el.querySelector("title")||{}).textContent||""}; })()"""
@@ -606,8 +608,13 @@ def route_real_click_steps(ws, save_id: str = "") -> list:
         bad(name, "真点击后状态没到位：%s（悬停提示 %r）" % (expect_expr, g["tip"]))
         return False
 
-    # 点最后一个节点（终点）⇒ 要么路线成形，要么进分叉待定
-    last = len(geo) - 1
+    # 可点 = 有 onclick（**历史节点灰底、无 onclick** ⇒ 点了不该有任何状态变化）
+    clickable = [i for i, g in enumerate(geo) if (g.get("node") or "").strip()]
+    if not clickable:
+        bad("路线路图-真点击终点", "图上没有可点节点（%d 个节点全是历史？）" % len(geo))
+        return out
+    # 点最后一个可点节点（终点）⇒ 要么路线成形，要么进分叉待定
+    last = clickable[-1]
     if not click_node(last, "路线路图-真点击终点",
                       "(() => !!(RG && RG.target "
                       "&& (RG.pending || Object.keys(RG.routes||{}).length)))()"):
@@ -647,8 +654,9 @@ def route_real_click_steps(ws, save_id: str = "") -> list:
             ok("路线路图-登场次数表有单位名（%d 行）" % len(rows))
 
     # 换终点 ⇒ 路线终点必须换成新的（不能残留旧路线）
-    if len(geo) > 2:
-        first = 1
+    others = [i for i in clickable if i != last]
+    if others:
+        first = others[0]
         if click_node(first, "路线路图-换终点",
                       "(() => !!(RG && RG.target "
                       "&& (RG.pending || Object.keys(RG.routes||{}).length)))()"):

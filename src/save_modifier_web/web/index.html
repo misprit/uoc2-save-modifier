@@ -721,7 +721,9 @@ table.spec-tbl .spin{font-size:16px;padding:4px 9px;min-width:40px}
 .rgsel{margin-top:8px;font-size:12px;line-height:1.7}
 .rgsel .rgx{color:var(--accent-dark);cursor:pointer;margin-left:6px}
 .rgstats{margin-top:10px}
-.scrollbox.rgstatbox{max-height:260px}
+/* 登场次数表：用户 2026-12-07「纵向太窄、要滚很多」⇒ 随窗口高度（60vh），
+   大窗口下大多数情况一屏能看到更多单位；仍然有上限，不回到 max-height:none */
+.scrollbox.rgstatbox{max-height:60vh}
 .scrollbox.rosterbox{max-height:380px}
 .scrollbox.storebox{max-height:250px}
 /* 滚动条：Windows/Edge 定制一下，别是那条细得看不见的默认条 */
@@ -4561,7 +4563,6 @@ function pageCampaign(w){
   if(!CDETAIL && !CDETAIL_LOADING)
     loadCampaignDetail().then(()=>{ if(PAGE==="campaign") show("campaign"); });
   ensureRouteGraph();          /* 路线路图（玩家指定路线） */
-  const scenes = cp.available_scenes || [];
   const pos = L2(`<div class="cpos">
     <b>{0}</b>
     <span class="sep"></span>
@@ -4572,17 +4573,6 @@ function pageCampaign(w){
     <span class="mut">已激活战线：{4}</span>
     {5}
   </div>`, esc(cp.campaign_name||cp.campaign_id||"—"), esc(cp.conference_text||cp.conference_id||"—"), cp.front?L2("<span class=\"sep\"></span><span>战线 {0}</span>", esc(cp.front_name||cp.front)):"", cp.scenario_id?L2("<span class=\"sep\"></span><span>场景 {0}</span>", esc(cp.scenario_name||cp.scenario_id)):"", (cp.active_fronts||[]).map(f=>((CDETAIL&&CDETAIL.front_names)||{})[f]||f).join(" / ")||"—", cp.variant?`<span class="ro">${esc(cp.variant)}</span>`:"");
-  const sceneRows = scenes.map(s=>`<tr>
-      <td>${esc(s.name||s.id)}</td>
-      <td class="dim">${esc(s.id)}</td>
-      <td class="dim">${esc(s.variant||"base")}</td>
-    </tr>`).join("");
-  const hqs = (VIEW.hqs||[]).map(h=>`<tr>
-      <td>${esc(h.name_cn||h.name_brief||h.id)}</td>
-      <td class="n">${h.cp??"—"}/${h.max_cp??"—"}</td>
-      <td class="n">${h.xp??"—"}/${h.xp_target??"—"}</td>
-      <td class="n">${(h.force_pool||[]).length}</td>
-    </tr>`).join("");
   const routeName = (CDETAIL&&CDETAIL.route_name)||"historical";
   w.innerHTML = L2(`<div class="panel"><h3>战役位置</h3><div class="pbody">
       {0}
@@ -4591,15 +4581,6 @@ function pageCampaign(w){
         {2}
       </div>
       {12}
-      <div class="cols-wide" style="display:grid;gap:14px;margin-top:12px">
-        <div class="storegrp"><div class="storetitle">这场会议的可选场景 · {3} 个</div>
-          <table class="rlist"><thead><tr><th>名称</th><th>场景 id</th><th>变体</th></tr></thead>
-            <tbody>{4}</tbody>
-          </table></div>
-        <div class="storegrp"><div class="storetitle">总部 · {5} 个</div>
-          <table class="rlist"><thead><tr><th>名称</th><th>CP</th><th>经验</th><th>兵库</th></tr></thead>
-            <tbody>{6}</tbody></table></div>
-      </div>
       <div class="storegrp" style="margin-top:12px">
         <div class="storetitle">场景名册 · {7}</div>
         <div style="padding:0 12px 12px">{8}</div>
@@ -4613,7 +4594,7 @@ function pageCampaign(w){
         修改器只告诉你「现在在哪儿、能打哪几场」（§7.8）。<br>
         ⚠️ <b>名册与会议商店来自游戏包</b>（战役包默认配置）——
         <b>不是玩家存档</b>：单位不一定存活 / 一定继承 / 一定登场。</div>
-  </div></div>`, pos, esc(cp.campaign_name||cp.campaign_id||""), routeBox(), scenes.length, sceneRows || L(`<tr><td colspan="3" class="dim">（没有索引到可选场景）</td></tr>`), (VIEW.hqs||[]).length, hqs, esc(cp.scenario_name||cp.scenario_id||"—"), rosterHTML(), esc(cp.front_name||cp.front||"—"), esc(cp.conference_text||cp.conference_id||"—"), storeBox(), ruinsBox());
+  </div></div>`, pos, esc(cp.campaign_name||cp.campaign_id||""), routeBox(), "", "", "", "", esc(cp.scenario_name||cp.scenario_id||"—"), rosterHTML(), esc(cp.front_name||cp.front||"—"), esc(cp.conference_text||cp.conference_id||"—"), storeBox(), ruinsBox());
   markScrollable(w);   /* U99：给真的溢出的块加「↕」提示 */
 }
 
