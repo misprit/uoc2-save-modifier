@@ -1823,7 +1823,7 @@ def api_route_graph(save_id: str) -> dict:
     """
     from save_modifier_core import CorePaths, open_save
     from save_modifier_core import appearances as ap
-    from save_modifier_core.routes import front_route_graphs
+    from save_modifier_core.routes import front_route_graphs, future_nodes
 
     paths = CorePaths.discover()
     with open_save(_save_id_checked(save_id)) as save:
@@ -1929,6 +1929,20 @@ def api_route_graph(save_id: str) -> dict:
                     _hist.append(_seg)
             item["history"] = _hist
             item["history_info"] = {_seg: _seg_info(_seg) for _seg in _hist}
+            # 战役打到终点（`full`）：整条战线都画出来，除「还能选的」以外都是**过去**
+            # （灰底、不可点）。用户 2026-12-07 口径：
+            #   「画整条战线完整图，已打过的段灰底不可点」；
+            #   还在战斗中 ⇒「现在」这一段保持可点（这样还能看本场战斗的登场次数表）；
+            #   不在战斗中（完结档）⇒ 整张全灰。
+            if item.get("full"):
+                _now = item["current"] or (item["played"][-1] if item["played"]
+                                           else None)
+                _fut = future_nodes(item, _now)
+                if not _prog["current_scenario"] and _now is not None:
+                    _fut.discard(str(_now))
+                item["now"] = _now
+                item["past"] = [n for n in (item.get("nodes") or ())
+                                if n not in _fut]
             fronts[front] = item
         return _jsonable({"campaign_id": cid, "fronts": fronts,
                           "current_scenario": _prog["current_scenario"],

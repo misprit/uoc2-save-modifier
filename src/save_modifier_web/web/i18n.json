@@ -911,7 +911,9 @@
   "进行中": "In progress",
   "未开始": "Not started",
   "本关后不再登场：可拆特种兵 / 回收兵力": "Never appears again after this battle — strip its specialists / reclaim its strength",
-  "<tr><td colspan=\"4\" class=\"dim\">（没有单位）</td></tr>": "<tr><td colspan=\"4\" class=\"dim\">(no units)</td></tr>"
+  "<tr><td colspan=\"4\" class=\"dim\">（没有单位）</td></tr>": "<tr><td colspan=\"4\" class=\"dim\">(no units)</td></tr>",
+  "战役已到终点：整条战线都画出来了，灰色的是已经打过的段（不可点）。": "The campaign has reached its end: the whole front is drawn; grey segments are already played (not clickable).",
+  "「剩余 0」只列本场战斗中的单位": "Rows with 0 remaining list only units in this battle."
  },
  "errors": {
   "目标 {arg0} 不能重置：{arg1}": "objective {arg0} cannot be reset: {arg1}",

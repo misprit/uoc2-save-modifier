@@ -5416,6 +5416,10 @@ function rgSVG(front, g){
   if(pend) (pend.candidates || []).forEach(function(c){ cand[String(c.from)] = 1; });
   const played = {};
   (g.played || []).forEach(function(n){ played[n] = 1; });
+  /* 战役打到终点（服务端 `full`）：整条战线都画出来，
+     `past` 里的段是**已经打过**的 ⇒ 灰底、不可点 */
+  const pastSet = {};
+  (g.past || []).forEach(function(n){ pastSet[n] = 1; });
 
   let paths = "";
   (g.edges || []).forEach(function(e){
@@ -5426,7 +5430,8 @@ function rgSVG(front, g){
     const mx = (x1 + x2) / 2;
     const key = String(e.from) + ">" + String(e.to) + "@" + e.conf_index;
     let cls = "rge";
-    if(!e.available) cls += " off";
+    if(pastSet[e.to]) cls += " past";
+    else if(!e.available) cls += " off";
     if(routeEdges[key]) cls += " on";
     let tip = L2("{0} · {1}", esc(e.conference_text || e.conference),
                  rgKindCn(e.kind));
@@ -5463,8 +5468,10 @@ function rgSVG(front, g){
     const incoming = (g.edges || []).filter(function(e){ return e.to === n; });
     const allOff = incoming.length > 0
       && incoming.every(function(e){ return !e.available; });
+    const isPast = !!pastSet[n];
     let cls = "rgn";
-    if(played[n]) cls += " played";
+    if(isPast) cls += " past";
+    else if(played[n]) cls += " played";
     if(isCur) cls += " current";
     if(g.start === n) cls += " start";
     if(onRoute[n]) cls += " on";
@@ -5473,8 +5480,10 @@ function rgSVG(front, g){
     if(allOff) cls += " off";
     const title = info.name || n;   /* 段名；段 id 留在悬停提示里 */
     boxes += '<g class="' + cls + '" transform="translate(' + p.x + ',' + p.y + ')"'
-      + ' onclick="rgPick(\'' + jsq(front) + '\',\'' + jsq(n) + '\')">'
+      + (isPast ? '>'
+                 : ' onclick="rgPick(\'' + jsq(front) + '\',\'' + jsq(n) + '\')">')
       + '<title>' + esc((info.name ? info.name + " · " + n : n)
+                        + (isPast ? "\n" + L("已过去的会议") : "")
                         + (S.tipLines.length ? "\n" + S.tipLines.join("\n") : "")) + '</title>'
       + '<rect width="' + RG_NODE_W + '" height="' + RG_NODE_H + '" rx="6"></rect>'
       + (isCur ? '<rect class="curbar" x="0" y="0" width="4" height="'
@@ -5600,6 +5609,7 @@ function rgStatsHTML(){
     + (st.in_battle ? '' : '<div class="rghint">' + L("当前不在战斗中")
                                      + '</div>')
     + '<div class="scrollbox rgstatbox">' + body + '</div>'
+    + '<div class="rghint">' + L("「剩余 0」只列本场战斗中的单位") + '</div>'
     + (warnN ? '<div class="rghint" style="color:var(--danger)">' + esc(warnTip)
               + '</div>' : '')
     + (skipped ? '<div class="rghint" style="color:var(--warn)">' + skipped
@@ -5698,6 +5708,8 @@ function rgHTML(){
   const hasHist = fronts.some(function(f){
     return ((RG.fronts[f] || {}).history || []).length > 0; });
   if(hasHist) hint += L("灰色的是已过去的会议（不可点）。");
+  const hasFull = fronts.some(function(f){ return !!(RG.fronts[f] || {}).full; });
+  if(hasFull) hint += L("战役已到终点：整条战线都画出来了，灰色的是已经打过的段（不可点）。");
   const trees = fronts.map(function(f){
     const g = RG.fronts[f] || {};
     return '<div class="rgtree"><div class="rgtitle">'

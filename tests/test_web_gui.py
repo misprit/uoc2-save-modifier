@@ -1555,6 +1555,64 @@ class TestRouteApi(WebGuiTestBase):
             _pred,
             reason="本机没有%s战斗中的存档" % ("" if in_battle else "不在")).save_id
 
+    def _save_id_end_of_campaign(self):
+        """挑一个「某条战线打到终点」的存档（起点后面没有会议 ⇒ 原来会画成空图）。"""
+        from save_modifier_core import CorePaths, open_save
+        from save_modifier_core import appearances as ap
+        from save_modifier_core.routes import start_has_next_conference
+        from tests._helpers import pick_save
+
+        paths = CorePaths.discover()
+
+        def _pred(info):
+            if not (info.is_primary and info.campaign_id):
+                return False
+            try:
+                with open_save(info.save_id) as save:
+                    main = save.root_main() or {}
+                    cid = str(main.get("campaign_id") or "")
+                    cdir = ap._find_campaign_dir(paths, cid)
+                    fronts = ((main.get("in_state") or {}).get("fronts") or {})
+                    for name, fd in fronts.items():
+                        if not isinstance(fd, dict):
+                            continue
+                        played = [str(x) for x in (fd.get("played_segments") or ())]
+                        cur = fd.get("segment")
+                        start = played[-1] if played else (str(cur) if cur else None)
+                        if not start:
+                            continue
+                        tracks = (ap._save_front_tracks(save, str(name))
+                                  or (ap._front_tracks(cdir, str(name)) if cdir else {}))
+                        if not start_has_next_conference(tracks, start):
+                            return True
+            except Exception:
+                return False
+            return False
+
+        return pick_save(_pred, reason="本机没有打到战役终点的存档").save_id
+
+    def test_end_of_campaign_front_draws_the_whole_line(self):
+        """战役打到终点：整条战线都画出来（`full=True`），已打过的段进 `past`。"""
+        sid = self._save_id_end_of_campaign()
+        d = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        self.assertNotIn("error", d, d.get("error"))
+        fronts = d.get("fronts") or {}
+        full = [it for it in fronts.values() if it.get("full")]
+        self.assertTrue(full, "应该至少有一条战线走整图口径：%r" % sorted(fronts))
+        for it in full:
+            nodes = list(it.get("nodes") or ())
+            self.assertTrue(nodes, "整图不能是空的")
+            past = set(it.get("past") or ())
+            played = [str(x) for x in (it.get("played") or ())]
+            now = it.get("now")
+            for seg in played:
+                if seg in nodes and seg != now:
+                    self.assertIn(seg, past, "%s 已打过 ⇒ 应该是「过去」" % seg)
+            if now is not None and now in nodes:
+                self.assertEqual(
+                    now in past, not d.get("in_battle"),
+                    "「现在」这一段：战斗中可点（不在 past），不在战斗中整张全灰（在 past）")
+
     def test_counts_flag_units_in_current_battle(self):
         """战斗中：这场战斗里的玩家现存单位 `in_battle=True`，与核心库口径一致。"""
         from save_modifier_core import open_save

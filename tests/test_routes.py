@@ -13,7 +13,9 @@ from __future__ import annotations
 import unittest
 
 from save_modifier_core.routes import (REASON_NOT_OFFERED, REASON_SEGMENT,
-                                       REASON_TOKEN, route_graph, route_to)
+                                       REASON_TOKEN, front_graph, future_nodes,
+                                       route_graph, route_to,
+                                       start_has_next_conference)
 
 # 轨道图形状与真实数据一致：会议 → {前一段: {default_segment, alternatives}}
 TRACKS = {
@@ -180,6 +182,52 @@ class TestRouteTo(unittest.TestCase):
         confs = [e["conference"] for e in r["edges"]]
         idx = [g["conferences"].index(c) for c in confs]
         self.assertEqual(idx, list(range(idx[0], idx[0] + len(idx))))
+
+
+class TestFrontGraphEndOfCampaign(unittest.TestCase):
+    """战役打到终点（起点后面没有会议）⇒ 画**整条战线**（`full=True`）。
+
+    用户 2026-12-07 口径：「全部战役都打完的完结存档你也应该能显示出来路线图」——
+    原来 `route_graph` 在起点不在任何会议里时直接返回空图 ⇒ 前端一条战线都不画。
+    """
+
+    def test_start_without_next_conference_draws_the_whole_front(self):
+        g = front_graph(TRACKS, "s4")          # s4 后面没有会议了
+        self.assertTrue(g.get("full"))
+        self.assertIsNone(g["start"])
+        self.assertEqual(g.get("start_missing"), "s4")
+        for seg in ("s1", "s2", "s2b", "s2c", "s3", "s3c", "s4", "s4c"):
+            self.assertIn(seg, g["nodes"], g["nodes"])
+
+    def test_normal_start_is_unchanged(self):
+        g = front_graph(TRACKS, "s2")
+        self.assertFalse(g.get("full"))
+        self.assertEqual(g["start"], "s2")
+        self.assertNotIn("s1", g["nodes"], "正常起点只画往后，不画历史")
+
+    def test_route_to_still_works_on_a_full_graph(self):
+        """整图上照样能倒推路线（分叉处按候选二选一，与正常图同一套）。"""
+        g = front_graph(TRACKS, "s4")
+        choices: dict[str, str] = {}
+        r = route_to(g, "s4", choices=choices)
+        guard = 0
+        while not r["complete"] and r["pending"] and guard < 10:
+            choices[r["pending"]["key"]] = r["pending"]["candidates"][0]["from"]
+            r = route_to(g, "s4", choices=choices)
+            guard += 1
+        self.assertTrue(r["complete"], r)
+        self.assertEqual(r["route"][-1], "s4")
+
+    def test_start_has_next_conference(self):
+        self.assertTrue(start_has_next_conference(TRACKS, "s3"))
+        self.assertFalse(start_has_next_conference(TRACKS, "s4"))
+
+    def test_future_nodes_from_now(self):
+        g = route_graph(TRACKS, "s0")
+        self.assertEqual(future_nodes(g, "s3"), {"s3", "s4"})
+        self.assertEqual(future_nodes(g, "s2c"), {"s2c", "s3c", "s4c"})
+        self.assertEqual(future_nodes(g, "s4"), {"s4"})
+        self.assertEqual(future_nodes(g, None), set())
 
 
 if __name__ == "__main__":

@@ -311,6 +311,59 @@ def route_segments(route: Mapping[str, Any]) -> list[str]:
     return r[1:] if r else []
 
 
+def start_has_next_conference(tracks: Mapping[str, Mapping[str, Any]],
+                              start: Any) -> bool:
+    """`start` 是不是某场会议的**前一段**（= 它后面还有会议要打）。"""
+    if start is None:
+        return False
+    for _name, tm in _ordered_conferences(tracks):
+        if str(start) in tm:
+            return True
+    return False
+
+
+def front_graph(tracks: Mapping[str, Mapping[str, Any]],
+                start: Any,
+                *,
+                gate: Callable[[Mapping[str, Any]], str | None] | None = None,
+                ) -> dict[str, Any]:
+    """一条战线的路线路图。
+
+    ⚠️ 起点后面**没有会议**（战役打到终点 / 正在打最后一场）时 `route_graph` 会返回
+    **空图**（起点不在任何会议的轨道键里）⇒ 这里改成画**整条战线**（从第一场会议起）
+    并标 `full=True`；调用方据此把已经打过的段标成「过去」（灰底、不可点）。
+    用户 2026-12-07 口径：「全部战役都打完的完结存档你也应该能显示出来路线图」。
+    """
+    g = route_graph(tracks, start, gate=gate)
+    if (start is not None and not g.get("nodes")
+            and not start_has_next_conference(tracks, start)):
+        g = route_graph(tracks, None, gate=gate)
+        g["full"] = True
+        g["start_missing"] = str(start)
+    return g
+
+
+def future_nodes(graph: Mapping[str, Any], now: Any) -> set[str]:
+    """从 `now` 出发沿边能到的节点（**含 `now` 自己**）—— 其余都是已经过去的。"""
+    out: set[str] = set()
+    if now is None:
+        return out
+    now = str(now)
+    adj: dict[Any, list[str]] = {}
+    for e in (graph.get("edges") or ()):
+        frm = e.get("from")
+        adj.setdefault(None if frm is None else str(frm), []).append(str(e.get("to")))
+    out.add(now)
+    stack = [now]
+    while stack:
+        cur = stack.pop()
+        for to in adj.get(cur, ()):
+            if to not in out:
+                out.add(to)
+                stack.append(to)
+    return out
+
+
 # ---------------------------------------------------------------- 存档层
 
 def front_route_graphs(save, *,
@@ -410,4 +463,14 @@ def front_route_graphs(save, *,
         if new_gate == gate_segments:
             break
         gate_segments = new_gate
+
+    # 战役打到终点：起点后面没有会议 ⇒ 上面得到的是空图 ⇒ 补一张**整条战线**的图。
+    # ⚠️ 放在定点迭代**之后**：整图的节点不参与门槛计算，免得把别的战线的可选性搅乱。
+    for name, tracks in tracks_of.items():
+        g = graphs.get(name) or {}
+        if start_of.get(name) is not None and not g.get("nodes"):
+            full = front_graph(tracks, start_of[name],
+                               gate=_mk_gate(gate_segments))
+            full["front"] = name
+            graphs[name] = full
     return graphs
