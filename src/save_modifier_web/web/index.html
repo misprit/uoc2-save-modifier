@@ -5408,7 +5408,7 @@ function rgSVG(front, g){
     if(allOff) cls += " off";
     const title = info.name || n;   /* 段名；段 id 留在悬停提示里 */
     boxes += '<g class="' + cls + '" transform="translate(' + p.x + ',' + p.y + ')"'
-      + ' onclick="rgPick(' + jsq(front) + ',' + jsq(n) + ')">'
+      + ' onclick="rgPick(\'' + jsq(front) + '\',\'' + jsq(n) + '\')">'
       + '<title>' + esc(info.name ? info.name + " · " + n : n) + '</title>'
       + '<rect width="' + RG_NODE_W + '" height="' + RG_NODE_H + '" rx="6"></rect>'
       + '<text class="t1" x="8" y="17">' + esc(rgFit(title, RG_NODE_W - 14, 11, 0.6)) + '</text>'
@@ -5425,7 +5425,7 @@ function rgTabsHTML(){
   if(names.length < 2) return "";
   return '<div class="rgtabs">' + names.map(function(f){
     return '<div class="rgtab' + (f === RG.front ? " on" : "") + '"'
-      + ' onclick="rgFront(' + jsq(f) + ')">'
+      + ' onclick="rgFront(\'' + jsq(f) + '\')">'
       + esc(RG.fronts[f].front_name || f) + '</div>';
   }).join("") + '</div>';
 }
@@ -5442,7 +5442,7 @@ function rgSelHTML(){
     return '<div>' + L2("{0}：{1}", esc((RG.fronts[f] || {}).front_name || f),
                         '<span title="' + esc(segs.join(" → ")) + '">'
                         + esc(names) + '</span>')
-      + '<span class="rgx" onclick="rgClear(' + jsq(f) + ')">'
+      + '<span class="rgx" onclick="rgClear(\'' + jsq(f) + '\')">'
       + L("清除") + '</span></div>';
   }).join("") + '</div>';
 }

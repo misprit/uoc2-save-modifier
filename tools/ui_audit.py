@@ -76,6 +76,31 @@ def cdp_send(ws, method, params=None):
     return mid
 
 
+def cdp_call(ws, method, params=None, timeout=60):
+    """发一条 CDP 命令并等它的响应（其它消息照旧收进 EVENTS）。"""
+    mid = cdp_send(ws, method, params or {})
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            raw = json.loads(ws.recv())
+        except Exception:
+            return None
+        if raw.get("id") == mid:
+            return raw
+        EVENTS.append(raw)
+    return None
+
+
+def cdp_mouse_click(ws, x, y):
+    """**真鼠标点击**（Input.dispatchMouseEvent）—— 不是 JS 合成事件。"""
+    for kind, extra in (("mouseMoved", {}),
+                        ("mousePressed", {"button": "left", "clickCount": 1}),
+                        ("mouseReleased", {"button": "left", "clickCount": 1})):
+        cdp_call(ws, "Input.dispatchMouseEvent",
+                 dict({"type": kind, "x": float(x), "y": float(y)}, **extra),
+                 timeout=30)
+
+
 def cdp_eval(ws, expr, timeout=120):
     mid = cdp_send(ws, "Runtime.evaluate",
                    {"expression": expr, "awaitPromise": True, "returnByValue": True})
@@ -464,6 +489,204 @@ WALK = r"""
 """
 
 
+def route_real_click_steps(ws, save_id: str = "") -> list:
+    """路线路图：**真鼠标点击**走一遍（返回「步骤 ✓ / ✗ 原因」行）。
+
+    ⚠️ 页面里的 `el.click()` 与直接调 `rgPick()` 都会**绕过 onclick 属性** ⇒
+    「onclick 属性写错」只有真鼠标事件能暴露（2026-12-07 实锤：
+    `onclick="rgPick(france,s_45_06_france_2)"` 少了引号 ⇒ 节点/页签/清除全点不了，
+    而当时的走查全是 JS 直调，一个都没红）。
+    """
+    out: list = []
+
+    def ok(name):
+        out.append("%s ✓" % name)
+
+    def bad(name, why):
+        out.append("%s ✗ %s" % (name, why))
+
+    def front():
+        cdp_send(ws, "Page.bringToFront")
+        time.sleep(0.3)
+
+    def ev(expr, timeout=60):
+        front()
+        return cdp_eval(ws, expr, timeout=timeout)
+
+    def wait_for(expr, seconds=25):
+        t0 = time.time()
+        while time.time() - t0 < seconds:
+            if ev(expr, timeout=30) is True:
+                return True
+            time.sleep(0.5)
+        return False
+
+    # 存档没开成（后台标签页被节流时开存档那步会超时）⇒ 这里补一次
+    if ev("(() => !!(VIEW && VIEW.units))()", timeout=30) is not True:
+        if save_id:
+            ev("openSave('%s'); 1" % save_id, timeout=120)
+        wait_for("(() => !!(VIEW && VIEW.units))()", 60)
+    ev('PAGE="campaign"; show("campaign"); 1')
+    if not wait_for("(() => !!(RG && RG.fronts "
+                    "&& Object.keys(RG.fronts).length))()", 40):
+        diag = ev("""(() => ({rg: !!RG,
+                              fronts: (RG && RG.fronts)
+                                      ? Object.keys(RG.fronts).length : -1,
+                              err: (RG && RG.err) || null,
+                              loading: !!(RG && RG.loading),
+                              view: !!(VIEW && VIEW.units),
+                              page: String(PAGE)}))()""")
+        out.append("路线路图-真点击 跳过（没有路线图）诊断：%s"
+                   % json.dumps(diag, ensure_ascii=False))
+        return out
+
+    geo = ev("""
+      (() => {
+        const gs = Array.from(document.querySelectorAll(".rgsvg g.rgn"));
+        if(!gs.length) return null;
+        return gs.map(function(el){
+          const r = el.getBoundingClientRect();
+          return {node: (el.getAttribute("onclick")||""),
+                  cx: r.left + r.width/2, cy: r.top + r.height/2,
+                  t1: (el.querySelector("text.t1")||{}).textContent || "",
+                  tip: (el.querySelector("title")||{}).textContent || "",
+                  inView: r.top >= 0 && r.bottom <= window.innerHeight};
+        });
+      })()
+    """)
+    if not isinstance(geo, list) or not geo:
+        bad("路线路图-取节点坐标", "拿不到节点：%r" % (geo,))
+        return out
+    ok("路线路图-取节点坐标（%d 个节点）" % len(geo))
+
+    # 显示名：节点标题不能是段 id；边提示不能是会议底层键
+    raw_seg = [g["t1"] for g in geo if g["t1"].startswith("s_")]
+    if raw_seg:
+        bad("路线路图-节点标题是显示名", "还有底层段 id：%r" % raw_seg[:3])
+    else:
+        ok("路线路图-节点标题是显示名")
+    tips = ev("""(() => Array.from(document.querySelectorAll(
+                    ".rgsvg path title")).map(function(t){return t.textContent;}))()""")
+    if not isinstance(tips, list) or not tips:
+        bad("路线路图-边提示是「第 N 次会议」", "拿不到边提示：%r" % (tips,))
+    else:
+        raw_conf = [t for t in tips if t.startswith("c_")]
+        if raw_conf:
+            bad("路线路图-边提示是「第 N 次会议」",
+                "还有会议底层键：%r" % raw_conf[:3])
+        elif not any(("第" in t and "次会议" in t) or "Meeting" in t
+                     for t in tips):
+            bad("路线路图-边提示是「第 N 次会议」", "提示里没有会议名：%r" % tips[:3])
+        else:
+            ok("路线路图-边提示是「第 N 次会议」")
+
+    def click_node(idx, name, expect_expr, seconds=25):
+        g = ev("""(() => { const gs = Array.from(
+                    document.querySelectorAll(".rgsvg g.rgn"));
+                  const el = gs[%d]; if(!el) return null;
+                  const r = el.getBoundingClientRect();
+                  return {cx:r.left + r.width/2, cy:r.top + r.height/2,
+                          tip:(el.querySelector("title")||{}).textContent||""}; })()"""
+               % idx)
+        if not isinstance(g, dict) or "cx" not in g:
+            bad(name, "节点 %d 不在图上" % idx)
+            return False
+        front()
+        cdp_mouse_click(ws, g["cx"], g["cy"])
+        if wait_for(expect_expr, seconds):
+            ok(name)
+            return True
+        bad(name, "真点击后状态没到位：%s（悬停提示 %r）" % (expect_expr, g["tip"]))
+        return False
+
+    # 点最后一个节点（终点）⇒ 要么路线成形，要么进分叉待定
+    last = len(geo) - 1
+    if not click_node(last, "路线路图-真点击终点",
+                      "(() => !!(RG && RG.target "
+                      "&& (RG.pending || Object.keys(RG.routes||{}).length)))()"):
+        return out
+
+    # 分叉待定 ⇒ 真点击高亮候选前驱
+    pend = ev("""(() => (RG && RG.pending)
+                   ? (RG.pending.candidates||[]).map(function(c){return String(c.from);})
+                   : null)()""")
+    if isinstance(pend, list) and pend:
+        idx = ev("""(() => { const want = %r;
+                     const gs = Array.from(document.querySelectorAll(".rgsvg g.rgn"));
+                     for(let i=0;i<gs.length;i++){
+                       const oc = gs[i].getAttribute("onclick")||"";
+                       if(oc.indexOf(want) >= 0) return i;
+                     }
+                     return -1; })()""" % pend[0])
+        if not isinstance(idx, int) or idx < 0:
+            bad("路线路图-真点击分叉候选", "候选 %r 不在图上" % pend[0])
+        else:
+            click_node(idx, "路线路图-真点击分叉候选",
+                       "(() => !!(RG && !RG.pending "
+                       "&& Object.keys(RG.routes||{}).length)))()")
+
+    # 登场次数表：每行要有名字
+    rows = ev("""(() => Array.from(document.querySelectorAll(
+                    ".rgstatbox tbody tr")).map(function(tr){
+                      return (tr.children[0]||{}).textContent || ""; }))()""")
+    if not isinstance(rows, list) or not rows:
+        bad("路线路图-登场次数表有单位名", "没有统计行：%r" % (rows,))
+    else:
+        noname = [r for r in rows if (not r) or r.startswith("单位 ")]
+        if noname:
+            bad("路线路图-登场次数表有单位名",
+                "还有 %d 行没名字：%r" % (len(noname), noname[:3]))
+        else:
+            ok("路线路图-登场次数表有单位名（%d 行）" % len(rows))
+
+    # 换终点 ⇒ 路线终点必须换成新的（不能残留旧路线）
+    if len(geo) > 2:
+        first = 1
+        if click_node(first, "路线路图-换终点",
+                      "(() => !!(RG && RG.target "
+                      "&& (RG.pending || Object.keys(RG.routes||{}).length)))()"):
+            end = ev("""(() => { const f = RG.targetFront;
+                            const r = (RG.routes||{})[f];
+                            if(!r || !r.route) return null;
+                            return String(r.route[r.route.length-1]); })()""")
+            want = ev("(() => String(RG.target))()")
+            if end is not None and want is not None and end != want:
+                bad("路线路图-换终点后路线是新终点的",
+                    "路线终点 %r ≠ 点选的 %r" % (end, want))
+            elif end is None:
+                bad("路线路图-换终点后路线是新终点的", "路线没成形（%r）" % (end,))
+            else:
+                ok("路线路图-换终点后路线是新终点的")
+
+    # 战线页签（两条以上才验）
+    tabs = ev("""(() => Array.from(document.querySelectorAll(".rgtab"))
+                    .map(function(t){ const r = t.getBoundingClientRect();
+                      return {cx:r.left + r.width/2, cy:r.top + r.height/2,
+                              text:t.textContent}; }))()""")
+    if isinstance(tabs, list) and len(tabs) > 1:
+        before = ev("(() => String(RG.front))()")
+        front()
+        cdp_mouse_click(ws, tabs[1]["cx"], tabs[1]["cy"])
+        if wait_for("(() => String(RG.front) !== %r)()" % before, 15):
+            ok("路线路图-真点击战线页签")
+        else:
+            bad("路线路图-真点击战线页签", "点了 %r 战线没切过去" % tabs[1]["text"])
+
+    # 「清除」链接
+    clr = ev("""(() => { const el = document.querySelector(".rgsel .rgx");
+                   if(!el) return null; const r = el.getBoundingClientRect();
+                   return {cx:r.left + r.width/2, cy:r.top + r.height/2}; })()""")
+    if isinstance(clr, dict) and "cx" in clr:
+        front()
+        cdp_mouse_click(ws, clr["cx"], clr["cy"])
+        if wait_for("(() => !!(RG && !Object.keys(RG.routes||{}).length "
+                    "&& !RG.stats))()", 15):
+            ok("路线路图-真点击「清除」")
+        else:
+            bad("路线路图-真点击「清除」", "路线/统计没清掉")
+    return out
+
+
 def seed_backup(url, save_id):
     """**造一份备份**（Python 侧，直接调接口）。
 
@@ -516,6 +739,8 @@ def main() -> int:
     url = sys.argv[1]
     port = int(sys.argv[2])
     save_id = sys.argv[3] if len(sys.argv) > 3 else "campaigns%2Fwest.usg"
+    #: 第 4 个参数 ``routes`` ⇒ 只跑「真鼠标点击」阶段（调试用，快）
+    only_routes = len(sys.argv) > 4 and sys.argv[4] == "routes"
 
     os.makedirs(PROFILE, exist_ok=True)
     proc = subprocess.Popen([
@@ -571,7 +796,7 @@ def main() -> int:
       (async () => {
         const sleep = ms => new Promise(r=>setTimeout(r,ms));
         openSave('%s');
-        for(let i=0;i<80;i++){ await sleep(250); if(window.VIEW && VIEW.units) break; }
+        for(let i=0;i<80;i++){ await sleep(250); if(VIEW && VIEW.units) break; }
         for(let i=0;i<80;i++){ await sleep(250); if(window.CATALOG) break; }
         return true;
       })()
@@ -586,13 +811,24 @@ def main() -> int:
 
     # ⚠️ **走查脚本比单步评测慢得多**（几十步 × 每步 sleep + 重渲染）
     # ⇒ 120s 的默认上限不够，整段会**一步结果都拿不到**（只回一个 timeout）。
-    cdp_send(ws, "Page.bringToFront")
-    log = cdp_eval(ws, WALK, timeout=600)
-    print("=== 走查步骤 ===")
-    if isinstance(log, dict):
-        print("  脚本整体失败：", json.dumps(log, ensure_ascii=False)[:400])
-    for line in (log or []):
+    click_fail = 0
+    if not only_routes:
+        cdp_send(ws, "Page.bringToFront")
+        log = cdp_eval(ws, WALK, timeout=600)
+        print("=== 走查步骤 ===")
+        if isinstance(log, dict):
+            print("  脚本整体失败：", json.dumps(log, ensure_ascii=False)[:400])
+        for line in (log or []):
+            print("  ", line)
+
+    # ---- 路线路图：真鼠标点击（JS 直调绕不过 onclick 属性写错）----
+    print("\n=== 路线路图 · 真鼠标点击 ===")
+    for line in route_real_click_steps(ws, save_id):
         print("  ", line)
+        if "✗" in line:
+            click_fail += 1
+    if click_fail:
+        print("  真点击阶段失败 %d 步" % click_fail)
 
     time.sleep(1)
     print("\n=== 控制台异常 / 报错 ===")
@@ -634,7 +870,7 @@ def main() -> int:
 
     ws.close()
     proc.terminate()
-    return 0 if n == 0 else 1
+    return 0 if (n == 0 and click_fail == 0) else 1
 
 
 if __name__ == "__main__":

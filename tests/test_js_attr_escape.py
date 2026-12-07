@@ -58,6 +58,35 @@ class AttrEscapeGuardTest(unittest.TestCase):
         self.assertEqual([], bad,
                          "这些 onclick 的字符串参数没转义（要用 jsq()）：%r" % bad[:6])
 
+    # -------------------------------------------------- ①b jsq 必须落在引号里
+    def test_jsq_arguments_are_inside_quotes(self):
+        """`jsq()` 只负责**转义**，不负责**加引号** —— 调用方漏了引号，
+        `onclick` 就变成 `rgPick(france,s_44_05_france)` ⇒ 真点上去抛
+        `ReferenceError: france is not defined`（2026-12-07 实锤：路线图的
+        节点 / 战线页签 / 「清除」三处全点不了，而 JS 直调的走查一个都没红）。
+
+        判据（跳过空白与 `+` 后看紧邻 `jsq(` 的收尾）：
+        * `{` —— 模板 `'${jsq(x)}'`，引号在模板里；
+        * `,` —— L2 的实参，引号在模板的 `'{N}'` 里（由上面的 ① 守着）；
+        * `\'` —— 拼接串 `'…f(\'' + jsq(x)`：属性里**有**转义引号 ✔；
+        * 其它（尤其「收尾引号前一个字符不是 `\`」的拼接串，如
+          `' onclick="f(' + jsq(x)`）⇒ 参数是**裸标识符** ✘。
+        """
+        bad = []
+        for m in re.finditer(r"jsq\(", self.code):
+            head = self.code[max(0, m.start() - 60):m.start()].rstrip()
+            while head.endswith("+"):
+                head = head[:-1].rstrip()
+            if not head or re.search(r"function\s*$", head):
+                continue                      # `function jsq(s){` 自己的定义
+            if head[-1] in ("{", "}", ","):
+                continue
+            if head.endswith("\\''"):
+                continue                      # 拼接串以 \'' 收尾（转义引号 + 收尾引号）⇒ 有引号
+            bad.append(head[-40:] + "jsq(")
+        self.assertEqual([], bad,
+                         "这些 jsq() 前面不是引号（参数会变成裸标识符）：%r" % bad[:4])
+
     # -------------------------------------------------- ② 图片 URL
     def test_surface_urls_are_escaped_in_attributes(self):
         """`src="${surf(…)}"` ⇒ 必须 `src="${esc(surf(…))}"`。"""
