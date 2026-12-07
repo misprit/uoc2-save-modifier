@@ -5400,8 +5400,9 @@ function rgPositions(g){
           height: RG_PAD*2 + (maxRow-1)*RG_ROW_H + RG_NODE_H};
 }
 
-/* 历史段把图往左拉宽了 ⇒ 渲染后把横向滚动条停在「当前会议」那一列，
-   免得一打开只看见历史、未来树被挤到右边看不见。
+/* 历史段把图往左拉宽了 ⇒ 渲染后把横向滚动条停在**最后一个历史段**那一列：
+   一打开至少看得见一段已过去的会议，当前会议与未来树也都在视野里
+   （停在「当前会议」列的话，历史比可见区窄的存档会把历史整段滚出视野）。
    ⚠️ 刚换完 innerHTML 时容器还没排版 ⇒ 当场赋值可能落空，下一帧再放一次。 */
 function rgScrollToCurrent(){
   const apply = function(){
@@ -5410,7 +5411,7 @@ function rgScrollToCurrent(){
       const svg = boxes[i].querySelector("svg[data-shift]");
       if(!svg) continue;
       const shift = Number(svg.getAttribute("data-shift") || 0);
-      if(shift > 0) boxes[i].scrollLeft = Math.max(0, shift * RG_COL_W - RG_PAD);
+      if(shift > 0) boxes[i].scrollLeft = Math.max(0, (shift - 1) * RG_COL_W);
     }
   };
   apply();
@@ -6764,8 +6765,8 @@ function show(p){
        整页重绘后 scrollTop 仍是 0）⇒ 下一帧再放一次。 */
     requestAnimationFrame(function(){ restoreScroll(w, st); });
   } else if(p === "campaign"){
-    /* 换页 / 首次渲染：历史段把图拉宽了 ⇒ 停在「当前会议」那一列，
-       免得一进来只看见历史、未来树被挤到右边 */
+    /* 换页 / 首次渲染：历史段把图拉宽了 ⇒ 停在最后一个历史段那一列
+       （至少露出一段历史，当前会议与未来树仍在视野里） */
     rgScrollToCurrent();
   }
 }
