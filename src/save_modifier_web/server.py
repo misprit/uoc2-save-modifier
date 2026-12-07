@@ -1856,11 +1856,10 @@ def api_route_graph(save_id: str) -> dict:
             segs = (ap._save_front_segments(save, front)
                     or (ap._front_segments(cdir, front) if cdir else {}))
             seg_names = ap.segment_name_keys(save, cdir, front)
-            node_info: dict[str, dict] = {}
-            for node in g["nodes"]:
+            def _seg_info(_node):
                 scenes = []
                 seen = set()
-                for step in (segs.get(node) or ()):
+                for step in (segs.get(_node) or ()):
                     for sc in (step or ()):
                         sc = str(sc)
                         if not sc or sc in seen:
@@ -1873,10 +1872,13 @@ def api_route_graph(save_id: str) -> dict:
                                 nm = _v
                         scenes.append({"id": sc, "name": nm,
                                        "status": _sst.get(sc, "future")})
-                _key = seg_names.get(node, "")
-                node_info[node] = {"scenes": scenes,
-                                   "name": _display_name(_pick, _key),
-                                   "name_key": _key}
+                _key = seg_names.get(_node, "")
+                return {"scenes": scenes,
+                        "name": _display_name(_pick, _key),
+                        "name_key": _key}
+
+            node_info: dict[str, dict] = {node: _seg_info(node)
+                                          for node in g["nodes"]}
             item = dict(g)
             item["front_name"] = front_names.get(front, front)
             item["node_info"] = node_info
@@ -1917,6 +1919,16 @@ def api_route_graph(save_id: str) -> dict:
             item["current"] = (str(_fd["segment"]) if _fd.get("segment") else None)
             item["situation_idx"] = ((_prog["fronts"].get(str(front)) or {})
                                       .get("situation_idx"))
+            # 已过去的会议：图的起点是 played[-1]，played[:-1] 不在图上 ⇒ 单独给前端，
+            # 画在起点左边（灰底、不可点）。
+            # ⚠️ 不并进 node_info：scene_count / has_transfer / hide 必须只按图上
+            # **未来**节点算（否则打完的战役会从「全空不画」变成画出来）。
+            _hist: list[str] = []
+            for _seg in item["played"][:-1]:
+                if _seg not in _hist and _seg not in (g.get("nodes") or ()):
+                    _hist.append(_seg)
+            item["history"] = _hist
+            item["history_info"] = {_seg: _seg_info(_seg) for _seg in _hist}
             fronts[front] = item
         return _jsonable({"campaign_id": cid, "fronts": fronts,
                           "current_scenario": _prog["current_scenario"],

@@ -710,6 +710,10 @@ table.spec-tbl .spin{font-size:16px;padding:4px 9px;min-width:40px}
 /* 现在正停在的段：底色 + 左侧竖条（不抢路线/目标的描边） */
 .rgsvg .rgn.current rect{fill:var(--accent-light)}
 .rgsvg .rgn .curbar{fill:var(--accent-dark)}
+/* 已过去的会议：灰底、不可点（只让人看见历史，不参与选路线） */
+.rgsvg .rgn.past rect{fill:var(--stage);stroke:var(--border);cursor:default}
+.rgsvg .rgn.past:hover rect{stroke:var(--border)}
+.rgsvg .rge.past{stroke:var(--border);stroke-dasharray:3 3}
 /* 右上角「已打/总数」 */
 .rgsvg .rgn .t3{font-size:10px;fill:var(--muted);text-anchor:end}
 /* 本关出场后不再登场的单位（要玩家动手的） */
@@ -5278,7 +5282,8 @@ async function ensureRouteGraph(){
   }finally{
     if(token === RG_TOKEN){
       RG.loading = false;
-      if(PAGE === "campaign") show("campaign");
+      /* 新图第一次画出来 ⇒ 停在「当前会议」那一列（历史段把图拉宽了） */
+      if(PAGE === "campaign"){ show("campaign"); rgScrollToCurrent(); }
     }
   }
 }
@@ -5345,21 +5350,74 @@ function rgLayout(g){
 
 const RG_NODE_W = 168, RG_NODE_H = 46, RG_COL_W = 206, RG_ROW_H = 62, RG_PAD = 14;
 
+/* 已过去的会议：服务端给 history（played[:-1]，按实际打过的顺序）；
+   已经在图节点里的不重复画 */
+function rgHistory(g){
+  const nodes = g.nodes || [];
+  return (g.history || []).filter(function(n){ return nodes.indexOf(n) < 0; });
+}
+
+/* 节点上的场景文字 / 角标数字 / 悬停明细（未来节点与历史节点共用）。
+   逐关卡状态：✓已打完 / ▶进行中 / ·未开始（服务端给 status） */
+function rgScenes(info){
+  const scs = info.scenes || [];
+  const mark = function(x){ return x.status === "current" ? "▶"
+                            : (x.status === "started" ? "✓" : "·"); };
+  const doneN = scs.filter(function(x){ return x.status === "started"
+                                           || x.status === "current"; }).length;
+  return {
+    scs: scs,
+    doneN: doneN,
+    scenes: scs.map(function(x){ return mark(x) + (x.name || x.id); }).join(" "),
+    tipLines: scs.map(function(x){
+      const st = x.status === "current" ? L("进行中")
+               : (x.status === "started" ? L("已打完") : L("未开始"));
+      return mark(x) + " " + st + "：" + (x.name || x.id);
+    })
+  };
+}
+
 function rgPositions(g){
   const L = rgLayout(g);
   const pos = {};
   const colKeys = Object.keys(L.cols).map(Number).sort(function(a,b){return a-b;});
+  /* 历史段各占一列（最远的在最左），未来节点整体右移 ⇒ 起点仍在同一行 */
+  const hist = rgHistory(g);
+  const shift = hist.length;
   let maxRow = 1;
   colKeys.forEach(function(c){
     L.cols[c].forEach(function(n, i){
-      pos[n] = {x:RG_PAD + c*RG_COL_W, y:RG_PAD + i*RG_ROW_H};
+      pos[n] = {x:RG_PAD + (c + shift)*RG_COL_W, y:RG_PAD + i*RG_ROW_H};
     });
     if(L.cols[c].length > maxRow) maxRow = L.cols[c].length;
   });
+  hist.forEach(function(n, i){
+    pos[n] = {x:RG_PAD + i*RG_COL_W, y:RG_PAD};
+  });
   const maxCol = colKeys.length ? colKeys[colKeys.length-1] : 0;
-  return {pos:pos,
-          width: RG_PAD*2 + maxCol*RG_COL_W + RG_NODE_W,
+  return {pos:pos, shift:shift,
+          width: RG_PAD*2 + (maxCol + shift)*RG_COL_W + RG_NODE_W,
           height: RG_PAD*2 + (maxRow-1)*RG_ROW_H + RG_NODE_H};
+}
+
+/* 历史段把图往左拉宽了 ⇒ 渲染后把横向滚动条停在「当前会议」那一列，
+   免得一打开只看见历史、未来树被挤到右边看不见。
+   ⚠️ 刚换完 innerHTML 时容器还没排版 ⇒ 当场赋值可能落空，下一帧再放一次。 */
+function rgScrollToCurrent(){
+  const apply = function(){
+    const boxes = document.querySelectorAll(".rgscroll");
+    for(let i = 0; i < boxes.length; i++){
+      const svg = boxes[i].querySelector("svg[data-shift]");
+      if(!svg) continue;
+      const shift = Number(svg.getAttribute("data-shift") || 0);
+      if(shift > 0) boxes[i].scrollLeft = Math.max(0, shift * RG_COL_W - RG_PAD);
+    }
+  };
+  apply();
+  /* ⚠️ 后台标签页的 requestAnimationFrame 可能整条不触发 ⇒ 再加两个定时兜底 */
+  if(typeof requestAnimationFrame === "function") requestAnimationFrame(apply);
+  setTimeout(apply, 0);
+  setTimeout(apply, 150);
 }
 
 function rgSVG(front, g){
@@ -5397,27 +5455,29 @@ function rgSVG(front, g){
       + '"><title>' + tip + '</title></path>';
   });
 
+  /* 已过去的会议：按实际打过的顺序连起来，最后一段连到图起点（灰虚线、不可点） */
+  const hist = rgHistory(g);
+  hist.forEach(function(n, i){
+    const a = P.pos[n];
+    const b = P.pos[(i + 1 < hist.length) ? hist[i + 1] : g.start];
+    if(!a || !b) return;
+    const x1 = a.x + RG_NODE_W, y1 = a.y + RG_NODE_H/2;
+    const x2 = b.x, y2 = b.y + RG_NODE_H/2;
+    const mx = (x1 + x2) / 2;
+    paths += '<path class="rge past" d="M' + x1 + ',' + y1
+      + ' C' + mx + ',' + y1 + ' ' + mx + ',' + y2 + ' ' + x2 + ',' + y2
+      + '"></path>';
+  });
+
   let boxes = "";
   (g.nodes || []).forEach(function(n){
     const p = P.pos[n];
     if(!p) return;
     const info = (g.node_info || {})[n] || {};
-    const scs = info.scenes || [];
-    /* 逐关卡状态：✓已打完 / ▶进行中 / ·未开始（服务端给 status） */
-    const doneN = scs.filter(function(x){ return x.status === "started"
-                                             || x.status === "current"; }).length;
-    const mark = function(x){ return x.status === "current" ? "▶"
-                              : (x.status === "started" ? "✓" : "·"); };
-    const scenes = scs.map(function(x){ return mark(x) + (x.name || x.id); })
-                         .join(" ");
+    const S = rgScenes(info);
     const isCur = (g.current === n);
-    const badge = scs.length
-      ? ((isCur ? "▶" : "") + doneN + "/" + scs.length) : "";
-    const tipLines = scs.map(function(x){
-      const st = x.status === "current" ? L("进行中")
-               : (x.status === "started" ? L("已打完") : L("未开始"));
-      return mark(x) + " " + st + "：" + (x.name || x.id);
-    });
+    const badge = S.scs.length
+      ? ((isCur ? "▶" : "") + S.doneN + "/" + S.scs.length) : "";
     const incoming = (g.edges || []).filter(function(e){ return e.to === n; });
     const allOff = incoming.length > 0
       && incoming.every(function(e){ return !e.available; });
@@ -5433,7 +5493,7 @@ function rgSVG(front, g){
     boxes += '<g class="' + cls + '" transform="translate(' + p.x + ',' + p.y + ')"'
       + ' onclick="rgPick(\'' + jsq(front) + '\',\'' + jsq(n) + '\')">'
       + '<title>' + esc((info.name ? info.name + " · " + n : n)
-                        + (tipLines.length ? "\n" + tipLines.join("\n") : "")) + '</title>'
+                        + (S.tipLines.length ? "\n" + S.tipLines.join("\n") : "")) + '</title>'
       + '<rect width="' + RG_NODE_W + '" height="' + RG_NODE_H + '" rx="6"></rect>'
       + (isCur ? '<rect class="curbar" x="0" y="0" width="4" height="'
                   + RG_NODE_H + '" rx="2"></rect>' : '')
@@ -5441,11 +5501,35 @@ function rgSVG(front, g){
       + esc(rgFit(title, RG_NODE_W - 14 - (badge ? 34 : 0), 11, 0.6)) + '</text>'
       + (badge ? '<text class="t3" x="' + (RG_NODE_W - 8) + '" y="17">'
                  + esc(badge) + '</text>' : '')
-      + '<text class="t2" x="8" y="33">' + esc(rgFit(scenes || "—", RG_NODE_W - 14, 10, 0.55)) + '</text>'
+      + '<text class="t2" x="8" y="33">' + esc(rgFit(S.scenes || "—", RG_NODE_W - 14, 10, 0.55)) + '</text>'
       + '</g>';
   });
 
-  return '<svg class="rgsvg" width="' + P.width + '" height="' + P.height
+  /* 历史节点：**没有 onclick** ⇒ 点不动（只让人看见已经过去的会议） */
+  hist.forEach(function(n){
+    const p = P.pos[n];
+    if(!p) return;
+    const info = (g.history_info || {})[n] || {};
+    const S = rgScenes(info);
+    const badge = S.scs.length ? (S.doneN + "/" + S.scs.length) : "";
+    boxes += '<g class="rgn past" transform="translate(' + p.x + ',' + p.y + ')">'
+      + '<title>' + esc((info.name ? info.name + " · " + n : n)
+                        + "\n" + L("已过去的会议")
+                        + (S.tipLines.length ? "\n" + S.tipLines.join("\n") : ""))
+      + '</title>'
+      + '<rect width="' + RG_NODE_W + '" height="' + RG_NODE_H + '" rx="6"></rect>'
+      + '<text class="t1" x="8" y="17">'
+      + esc(rgFit(info.name || n, RG_NODE_W - 14 - (badge ? 34 : 0), 11, 0.6))
+      + '</text>'
+      + (badge ? '<text class="t3" x="' + (RG_NODE_W - 8) + '" y="17">'
+                 + esc(badge) + '</text>' : '')
+      + '<text class="t2" x="8" y="33">'
+      + esc(rgFit(S.scenes || "—", RG_NODE_W - 14, 10, 0.55)) + '</text>'
+      + '</g>';
+  });
+
+  return '<svg class="rgsvg" data-shift="' + P.shift + '" width="' + P.width
+    + '" height="' + P.height
     + '" viewBox="0 0 ' + P.width + ' ' + P.height + '">' + paths + boxes + '</svg>';
 }
 
@@ -5598,6 +5682,7 @@ async function rgResolve(){
     RG.err = String(e.message || e);
   }finally{
     RG.loading = false;
+    /* 只重绘：玩家自己滚到的横向位置由 captureScroll / restoreScroll 保住 */
     if(PAGE === "campaign") show("campaign");
   }
 }
@@ -5628,6 +5713,9 @@ function rgHTML(){
   if(RG.pending){
     hint = L("这个终点有多个前驱：点高亮的候选前驱二选一。");
   }
+  const hasHist = fronts.some(function(f){
+    return ((RG.fronts[f] || {}).history || []).length > 0; });
+  if(hasHist) hint += L("灰色的是已过去的会议（不可点）。");
   const trees = fronts.map(function(f){
     const g = RG.fronts[f] || {};
     return '<div class="rgtree"><div class="rgtitle">'
@@ -6634,11 +6722,14 @@ function captureScroll(w){
   const rows = w.querySelector(".rows");
   const det  = w.querySelector(".detail");
   const hql  = w.querySelector(".hqlist");
+  const rgs  = w.querySelectorAll(".rgscroll");
   return {
     work: w.scrollTop,
     rows: rows ? rows.scrollTop : 0,
     detail: det ? det.scrollTop : 0,
     hqlist: hql ? hql.scrollTop : 0,
+    /* 路线图的**横向**位置（历史段会把图拉宽，玩家可能自己往左翻去看历史） */
+    rgscroll: Array.from(rgs).map(function(b){ return b.scrollLeft; }),
     ctx: scrollCtx(),
   };
 }
@@ -6652,6 +6743,12 @@ function restoreScroll(w, st){
   if(hql) hql.scrollTop = st.hqlist;
   const det = w.querySelector(".detail");
   if(det) det.scrollTop = (st.ctx===scrollCtx()) ? st.detail : 0;
+  const rgs = w.querySelectorAll(".rgscroll");
+  if(st.rgscroll && st.rgscroll.length === rgs.length){
+    Array.from(rgs).forEach(function(b, i){
+      b.scrollLeft = st.rgscroll[i];
+    });
+  }
 }
 let LASTPAGE = "";
 function show(p){
@@ -6666,6 +6763,10 @@ function show(p){
        （scrollHeight 可能还是 0）⇒ 此刻赋值会**落空**（对照实验实测：
        整页重绘后 scrollTop 仍是 0）⇒ 下一帧再放一次。 */
     requestAnimationFrame(function(){ restoreScroll(w, st); });
+  } else if(p === "campaign"){
+    /* 换页 / 首次渲染：历史段把图拉宽了 ⇒ 停在「当前会议」那一列，
+       免得一进来只看见历史、未来树被挤到右边 */
+    rgScrollToCurrent();
   }
 }
 function renderPage(p){

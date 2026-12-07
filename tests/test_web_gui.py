@@ -1581,6 +1581,77 @@ class TestRouteApi(WebGuiTestBase):
         self.assertFalse(st.get("in_battle"), "这个存档应该不在战斗中")
         self.assertFalse(any(r.get("in_battle") for r in st["counts"]))
 
+    def _save_id_with_history(self, campaign_id=None):
+        """挑一个「某条战线已打过 ≥2 场会议」的存档（played[:-1] 非空）。"""
+        from save_modifier_core import open_save
+        from tests._helpers import pick_save
+
+        def _pred(info):
+            if not (info.is_primary and info.campaign_id):
+                return False
+            if campaign_id and info.campaign_id != campaign_id:
+                return False
+            try:
+                with open_save(info.save_id) as save:
+                    main = save.root_main() or {}
+                    fronts = ((main.get("in_state") or {}).get("fronts") or {})
+                    for fd in fronts.values():
+                        if (isinstance(fd, dict)
+                                and len(fd.get("played_segments") or ()) >= 2):
+                            return True
+            except Exception:
+                return False
+            return False
+
+        return pick_save(
+            _pred,
+            reason="本机没有%s打过两场以上会议的存档"
+                   % (campaign_id or "")).save_id
+
+    def test_graph_exposes_past_meetings(self):
+        """已过去的会议 = played[:-1]：单独给 history / history_info，不混进 node_info。"""
+        sid = self._save_id_with_history()
+        d = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        self.assertNotIn("error", d, d.get("error"))
+        fronts = self._assert_front_flags_consistent(d)
+        checked = 0
+        for fname, g in fronts.items():
+            self.assertIn("history", g, fname)
+            self.assertIn("history_info", g, fname)
+            played = [str(x) for x in (g.get("played") or ())]
+            nodes = list(g.get("nodes") or ())
+            expect = []
+            for seg in played[:-1]:
+                if seg not in expect and seg not in nodes:
+                    expect.append(seg)
+            self.assertEqual(expect, list(g["history"]), fname)
+            self.assertEqual(set(expect), set(g["history_info"]), fname)
+            for seg, info in g["history_info"].items():
+                self.assertNotIn(seg, nodes,
+                                 "历史段不能同时是图上的未来节点")
+                self.assertNotIn(seg, g["node_info"],
+                                 "历史段不能混进 node_info（会改 scene_count / hide）")
+                self.assertIn("scenes", info, seg)
+                self.assertIn("name", info, seg)
+            if len(played) >= 2:
+                checked += 1
+        self.assertTrue(checked, "应该至少有一条战线有历史段")
+
+    def test_history_does_not_unhide_empty_fronts(self):
+        """有历史段、但图上未来一个场景都没有的战线仍然 hide（「全空不画」不能失效）。"""
+        sid = self._save_id_with_history("stalingrad")
+        d = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        self.assertNotIn("error", d, d.get("error"))
+        fronts = self._assert_front_flags_consistent(d)
+        found = False
+        for fname, g in fronts.items():
+            if (g.get("history") or []) and int(g["scene_count"]) == 0:
+                found = True
+                self.assertTrue(g["hide"],
+                                "历史段不能把全空战线变成画出来：%s" % fname)
+        self.assertTrue(found,
+                        "斯大林格勒应该有一条「有历史但未来全空」的战线（高加索）")
+
     def _resolve_first_route(self, sid):
         """点最远的终点（遇分叉选第一个）⇒ 返回 (front, 路线结果)。"""
         g = self.get_json("/api/route-graph?save_id=" + _quote(sid))

@@ -904,6 +904,8 @@
   "登场次数 · {0} 个单位": "Appearances · {0} units",
   "本场战斗中的单位 · {0} 个": "Units in this battle · {0}",
   "其余单位 · {0} 个": "Other units · {0}",
+  "已过去的会议": "Past meeting",
+  "灰色的是已过去的会议（不可点）。": "Grey boxes are past meetings (not clickable).",
   "已登场": "Appeared",
   "剩余": "Remaining",
   "已打完": "Finished",
