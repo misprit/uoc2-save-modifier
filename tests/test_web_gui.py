@@ -1404,6 +1404,54 @@ class TestRouteApi(WebGuiTestBase):
             self.assertIn("id", row)
             self.assertIn("count", row)
 
+    def test_route_stats_merges_transfer_rows(self):
+        """跨 ID 转场：同一身份只留一行（未转场留 from、已转场留 to）。"""
+        from save_modifier_core import open_save
+        from save_modifier_core import appearances as ap
+
+        def _has_edges(info):
+            if not (info.is_primary and info.campaign_id == "blitzkrieg"):
+                return False
+            try:
+                with open_save(info.save_id) as save:
+                    return bool(ap.route_transfer_edges(save))
+            except Exception:
+                return False
+
+        info = pick_save(_has_edges,
+                         reason="本机没有带跨 ID 转场边的存档（需要 DLC 战役）")
+        st = self.post("/api/route-stats", {"save_id": info.save_id,
+                                            "routes": {}})
+        self.assertNotIn("error", st, st.get("error"))
+        self.assertIn("transfer_hidden", st)
+        ids = {int(r["id"]) for r in st["counts"]}
+        with open_save(info.save_id) as save:
+            edges = ap.route_transfer_edges(save)
+            rep = ap.future_appearances(save)
+            _p, cdir, pids = ap._progress_context(save)
+            involved = ({int(e["from"]) for e in edges}
+                        | {int(e["to"]) for e in edges})
+            own = {}
+            for sc in rep.scenarios:
+                rids = ap.scenario_roster_ids(save, cdir, sc)
+                for u in involved:
+                    if u in rids and u in pids:
+                        own[u] = own.get(u, 0) + 1
+        checked = 0
+        for e in edges:
+            f, t = int(e["from"]), int(e["to"])
+            if own.get(t, 0) <= 0:
+                continue
+            checked += 1
+            self.assertFalse(f in ids and t in ids,
+                             "同一身份出现两行：%s / %s" % (f, t))
+            keep = f if f in ids else t
+            drop = t if keep == f else f
+            row = [r for r in st["counts"] if int(r["id"]) == keep][0]
+            self.assertGreaterEqual(int(row["count"]), own.get(drop, 0),
+                                    "被合并那一行的场次没算进留下的那一行")
+        self.assertTrue(checked, "这条路线上应该有转场边")
+
     def test_route_graph_scenes_carry_status(self):
         """每个关卡都要带状态（已打完 / 进行中 / 未开始）+ 段内位置。"""
         sid = self._save_id()

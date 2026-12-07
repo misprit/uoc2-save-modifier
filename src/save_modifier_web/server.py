@@ -1987,6 +1987,41 @@ def api_route_stats(payload: dict) -> dict:
                    "warn": bool(uid in _warn_ids and not _remaining.get(uid)),
                    "name": _display_name(_pick, ukeys.get(uid, ""))}
                   for uid in _ids]
+        # ---- 跨 ID 转场：按存档事实合并成一行（计数完全沿用游戏算法）----
+        # 依据 `Campaign._upgrade_units_for_segment`（campaign.py:1616）：转场把
+        # from 复制成 to 且**不删除** from；统计侧 `d[from] += copy_d[to]` 已经把
+        # to 的场次算进 from ⇒ 两行同时显示会把同一批关卡算两遍。
+        _hidden: set = set()
+        try:
+            _edges = ap.route_transfer_edges(save, paths=paths, routes=routes)
+            if _edges:
+                _p2, _cdir2, _pids = ap._progress_context(save, paths)
+                _involved = ({int(e["from"]) for e in _edges}
+                             | {int(e["to"]) for e in _edges})
+                _own: dict = {}
+                for _sc in (rep.scenarios or ()):
+                    _sc_ids = ap.scenario_roster_ids(save, _cdir2, _sc)
+                    for _u in _involved:
+                        if _u in _sc_ids:
+                            _own[_u] = _own.get(_u, 0) + 1
+                _held: set = set()
+                for _u in ap._save_root_units(save):
+                    if isinstance(_u, dict) and _u.get("id") is not None:
+                        try:
+                            _held.add(int(_u["id"]))
+                        except (TypeError, ValueError):
+                            continue
+                _cur_ids: set = set()
+                if rep.current_scenario:
+                    _cur_ids = (set(ap.scenario_roster_ids(save, _cdir2,
+                                                           rep.current_scenario))
+                                & set(_pids))
+                _hidden = ap.transfer_row_plan(_ids, _own, _edges, _held,
+                                               _cur_ids)
+        except Exception:
+            _hidden = set()
+        if _hidden:
+            counts = [x for x in counts if x["id"] not in _hidden]
         # 标红行置顶（要玩家动手的），其余按剩余降序、已登场降序、id 升序
         counts.sort(key=lambda x: (not x["warn"], -x["count"],
                                    -x["appeared"], x["id"]))
@@ -2010,6 +2045,7 @@ def api_route_stats(payload: dict) -> dict:
             "counts": counts,
             "scenarios": list(rep.scenarios),
             "skipped_segments": skipped,
+            "transfer_hidden": sorted(_hidden),
         })
 
 

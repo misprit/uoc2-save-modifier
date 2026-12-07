@@ -1519,6 +1519,114 @@ def current_scenario_player_units(save, paths=None, data=None) -> set[int]:
     return (roster & player_ids) & alive
 
 
+def route_transfer_edges(save, paths=None, data=None, routes=None) -> list[dict]:
+    """所选路线**未来段**上的跨 ID 转场边（与 `future_appearances` 同一组边）。
+
+    游戏口径（`Campaign._find_unit_appearances`，`campaign.py:725-760`）：只取
+    **未来段**（不含当前段）各自的 `unit_types.yml` 里的 int→int 条目，同一对
+    跨段只算一次。显示层要合并行时必须用**这一组**边，否则会与数字对不上。
+
+    返回 `[{"front", "segment", "from", "to"}]`（按路线顺序，同一对只留第一次
+    出现的段）。缺游戏包 / 缺字段 ⇒ 空列表，不抛异常。
+    """
+    from .paths import CorePaths
+
+    paths = paths or CorePaths.discover()
+    try:
+        main = save.root_main() or {}
+    except Exception:
+        return []
+    in_state = main.get("in_state") or {}
+    if not isinstance(in_state, Mapping):
+        return []
+    campaign_id = str(main.get("campaign_id") or "") or None
+    if not campaign_id:
+        return []
+    campaign_dir = _find_campaign_dir(paths, campaign_id)
+    if campaign_dir is None:
+        return []
+
+    out: list[dict] = []
+    seen: set[tuple[int, int]] = set()
+    for front, fdata in (in_state.get("fronts") or {}).items():
+        if not isinstance(fdata, Mapping):
+            continue
+        cur_segment = fdata.get("segment") or None
+        tracks = (_save_front_tracks(save, str(front))
+                  or _front_tracks(campaign_dir, str(front)))
+        chain: list[str] = []
+        if cur_segment:
+            chain.append(str(cur_segment))
+        _route = (routes or {}).get(str(front))
+        if _route is not None:
+            if isinstance(_route, Mapping):
+                _segs = [str(x) for x in (_route.get("route") or ())]
+                if _segs and cur_segment and _segs[0] == str(cur_segment):
+                    _segs = _segs[1:]
+            else:
+                _segs = [str(x) for x in (_route or ())]
+            for seg in _segs:
+                if seg not in chain:
+                    chain.append(seg)
+        else:
+            for seg in segment_chain(
+                    tracks,
+                    start_segment=(str(cur_segment) if cur_segment else None)):
+                if seg not in chain:
+                    chain.append(seg)
+        future_only = [s for s in chain if s != cur_segment]
+        table = _segment_unit_types(save, campaign_dir, str(front))
+        for seg in future_only:
+            for frm, to in unit_upgrade_pairs(table.get(seg)):
+                pair = (int(frm), int(to))
+                if pair in seen:
+                    continue
+                seen.add(pair)
+                out.append({"front": str(front), "segment": str(seg),
+                            "from": pair[0], "to": pair[1]})
+    return out
+
+
+def transfer_row_plan(rows, own_counts, edges, held=(), current_roster=()):
+    """纯逻辑：按**存档事实**把「同一身份」的两行合并成一行（不改任何计数）。
+
+    判定只用两样存档事实（`Campaign._upgrade_units_for_segment`，
+    `campaign.py:1616`；2026-12-07 字节码 + 真实存档取证）：
+      * `to` 已经在玩家部队里 ⇒ 转场**已经发生**，`from` 是游戏**不删除**的
+        旧单位（实测此后永久冻结、不再出场）⇒ 隐藏 `from`；
+      * `to` 还不在玩家部队里 ⇒ 转场**还没发生**，而 `from` 那一行的数字
+        **已经含** `to` 的场次（游戏 `d[from] += copy_d[to]`）⇒ 隐藏 `to`。
+
+    安全阀（宁可多显示一行，也不吞掉真实场次）：
+      * `to` 自己没有未来场次 ⇒ 不动（没有可合并的东西）；
+      * 要隐藏的单位正在当前这一关出场 ⇒ 不隐藏；
+      * 继承链上游已被隐藏时，不再隐藏下游（否则下游的场次会从表里消失）。
+
+    `own_counts` = **不带继承**的「自己未来登场几次」；`rows` = 表里现有的行。
+    返回要隐藏的单位 id 集合。
+    """
+    row_ids = {int(r) for r in (rows or ())}
+    own = {int(k): int(v) for k, v in (own_counts or {}).items()}
+    held_ids = {int(x) for x in (held or ())}
+    cur_ids = {int(x) for x in (current_roster or ())}
+    hidden: set[int] = set()
+    for e in (edges or ()):
+        if isinstance(e, Mapping):
+            frm, to = int(e["from"]), int(e["to"])
+        else:
+            frm, to = int(e[0]), int(e[1])
+        if own.get(to, 0) <= 0:
+            continue
+        if to in held_ids:
+            if (frm in row_ids and frm not in cur_ids
+                    and own.get(frm, 0) <= 0):
+                hidden.add(frm)
+        elif (to in row_ids and to not in cur_ids
+              and frm in row_ids and frm not in hidden):
+            hidden.add(to)
+    return hidden
+
+
 # ---------------------------------------------------------------- 顶层 API
 
 def future_appearances(save, paths=None, data=None, *,
