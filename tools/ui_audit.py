@@ -688,17 +688,35 @@ def route_real_click_steps(ws, save_id: str = "") -> list:
             bad("路线路图-真点击战线页签", "点了 %r 战线没切过去" % tabs[1]["text"])
 
     # 「清除」链接
-    clr = ev("""(() => { const el = document.querySelector(".rgsel .rgx");
-                   if(!el) return null; const r = el.getBoundingClientRect();
-                   return {cx:r.left + r.width/2, cy:r.top + r.height/2}; })()""")
+    clr = ev(r"""(() => { const el = document.querySelector(".rgsel .rgx");
+                   if(!el) return null;
+                   /* 多战线图更高 ⇒ 这个链接可能在折叠线以下 ⇒ 先滚进视口再取坐标 */
+                   el.scrollIntoView({block:"center", inline:"center"});
+                   const r = el.getBoundingClientRect();
+                   const oc = el.getAttribute("onclick") || "";
+                   const m = oc.match(/rgClear\('([^']*)'\)/);
+                   return {cx:r.left + r.width/2, cy:r.top + r.height/2,
+                           inView: r.top >= 0 && r.bottom <= window.innerHeight,
+                           front: m ? m[1] : null}; })()""")
     if isinstance(clr, dict) and "cx" in clr:
         front()
         cdp_mouse_click(ws, clr["cx"], clr["cy"])
-        if wait_for("(() => !!(RG && !Object.keys(RG.routes||{}).length "
-                    "&& !RG.stats))()", 15):
-            ok("路线路图-真点击「清除」")
+        # ⚠️ `rgClear(f)` **只清该战线**：别的战线还有路线时统计会按剩下的路线重算
+        #    ⇒ 判据不能写「所有路线都没了」（单战线存档刚好成立，两战线必红）。
+        if not clr.get("front"):
+            bad("路线路图-真点击「清除」", "清除链接上读不到战线：%r" % (clr,))
+            return out
+        want = ("(() => { const f = %r; if(!RG) return false;"
+                " const rs = RG.routes || {};"
+                " if(rs[f]) return false;"
+                " return Object.keys(rs).length ? !!RG.stats : !RG.stats; })()"
+                % clr["front"])
+        if wait_for(want, 15):
+            ok("路线路图-真点击「清除」（战线 %s）" % clr["front"])
         else:
-            bad("路线路图-真点击「清除」", "路线/统计没清掉")
+            bad("路线路图-真点击「清除」",
+                "战线 %s 的路线没清掉（点 (%d,%d) inView=%s）"
+                % (clr["front"], clr["cx"], clr["cy"], clr.get("inView")))
     return out
 
 
