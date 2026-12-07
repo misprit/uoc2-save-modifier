@@ -5468,7 +5468,9 @@ function rgSVG(front, g){
     const incoming = (g.edges || []).filter(function(e){ return e.to === n; });
     const allOff = incoming.length > 0
       && incoming.every(function(e){ return !e.available; });
-    const isPast = !!pastSet[n];
+    /* ⚠️ 分叉待定时的**候选前驱**必须可点（哪怕它在 past 里）——
+       否则整图口径下「二选一」永远点不动。 */
+    const isPast = !!pastSet[n] && !cand[n];
     let cls = "rgn";
     if(isPast) cls += " past";
     else if(played[n]) cls += " played";
@@ -5535,11 +5537,16 @@ function rgVisibleFronts(){
 }
 
 function rgSelHTML(){
+  const err = RG.resolveErr
+    ? '<div class="rgsel" style="color:var(--danger)">'
+      + L2("路线解算失败：{0}", esc(RG.resolveErr)) + '</div>'
+    : '';
   const keys = Object.keys(RG.routes);
   if(!keys.length){
-    return '<div class="rgsel dim">' + L("还没选路线：点图上的终点") + '</div>';
+    return err + '<div class="rgsel dim">' + L("还没选路线：点图上的终点")
+      + '</div>';
   }
-  return '<div class="rgsel">' + keys.map(function(f){
+  return err + '<div class="rgsel">' + keys.map(function(f){
     const r = RG.routes[f] || {};
     const segs = (r.route || []).map(String);
     const names = segs.map(function(n){ return rgNodeName(f, n); }).join(" → ");
@@ -5619,6 +5626,7 @@ function rgStatsHTML(){
 
 async function rgClear(f){
   if(!RG) return;
+  RG.resolveErr = null;
   delete RG.routes[f];
   RG.pending = null;
   RG.target = null;
@@ -5635,6 +5643,7 @@ async function rgClear(f){
 
 async function rgPick(front, node){
   if(!RG || RG.loading) return;
+  RG.resolveErr = null;
   const pend = RG.pending;
   if(pend && pend.front === front
      && (pend.candidates || []).some(function(c){ return String(c.from) === String(node); })){
@@ -5661,8 +5670,9 @@ async function rgResolve(){
     const r = await post("/api/route-resolve",
       {save_id:RG.sid, front:front, target:target, choices:RG.choices});
     const d = r.data || {};
-    if(d.error){ RG.err = d.error; RG.pending = null; }
+    if(d.error){ RG.resolveErr = d.error; RG.pending = null; }
     else if(d.complete){
+      RG.resolveErr = null;
       RG.pending = null;
       RG.routes[front] = d;
       await rgStats();
@@ -5671,7 +5681,9 @@ async function rgResolve(){
                     candidates:d.pending.candidates || []};
     }
   }catch(e){
-    RG.err = String(e.message || e);
+    /* ⚠️ 解算失败**不能**写 `RG.err` —— 那会让整张路线图消失（用户 2026-12-07
+       反馈的「识别路线图直接失败了」就是这一类）⇒ 单独记，显示在选区里。 */
+    RG.resolveErr = String(e.message || e);
   }finally{
     RG.loading = false;
     /* 只重绘：玩家自己滚到的横向位置由 captureScroll / restoreScroll 保住 */
