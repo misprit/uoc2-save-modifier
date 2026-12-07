@@ -1496,6 +1496,50 @@ class TestRouteApi(WebGuiTestBase):
             self.assertEqual(max(warn_pos), len(warn_pos) - 1,
                              "标红行要置顶")
 
+    def _save_id_of(self, campaign_id):
+        from tests._helpers import pick_save
+
+        return pick_save(
+            lambda info: info.is_primary and info.campaign_id == campaign_id,
+            reason="本机没有 %s 战役的存档" % campaign_id).save_id
+
+    def _assert_front_flags_consistent(self, d):
+        fronts = d.get("fronts") or {}
+        self.assertTrue(fronts, "没有任何战线的路线图")
+        for fname, g in fronts.items():
+            self.assertIn("scene_count", g, fname)
+            self.assertIn("has_transfer", g, fname)
+            self.assertIn("hide", g, fname)
+            scenes = sum(len(i.get("scenes") or [])
+                         for i in (g.get("node_info") or {}).values())
+            self.assertEqual(int(g["scene_count"]), scenes, fname)
+            self.assertEqual(bool(g["hide"]),
+                             scenes == 0 and not g["has_transfer"], fname)
+            if g["hide"]:
+                self.assertFalse(g["has_transfer"],
+                                 "有 int→int 转场对的战线不能隐藏：%s" % fname)
+        return fronts
+
+    def test_route_graph_front_flags_consistent(self):
+        """任意存档：scene_count / has_transfer / hide 三者自洽。"""
+        sid = self._save_id()
+        d = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        self.assertNotIn("error", d, d.get("error"))
+        self._assert_front_flags_consistent(d)
+
+    def test_empty_fronts_are_hidden_in_blitzkrieg(self):
+        """闪电战：巴尔干 / 斯堪的纳维亚整张图没有场景 ⇒ 不画；北欧有场景 ⇒ 画。"""
+        sid = self._save_id_of("blitzkrieg")
+        d = self.get_json("/api/route-graph?save_id=" + _quote(sid))
+        self.assertNotIn("error", d, d.get("error"))
+        fronts = self._assert_front_flags_consistent(d)
+        hidden = sorted(f for f, g in fronts.items() if g["hide"])
+        self.assertTrue(hidden, "闪电战应该有整张图都没有场景的战线")
+        for fname in hidden:
+            self.assertIn(fname, ("balkans", "scandi"), fname)
+        self.assertIn("eur", fronts)
+        self.assertFalse(fronts["eur"]["hide"], "北欧有场景，不能隐藏")
+
     def _resolve_first_route(self, sid):
         """点最远的终点（遇分叉选第一个）⇒ 返回 (front, 路线结果)。"""
         g = self.get_json("/api/route-graph?save_id=" + _quote(sid))

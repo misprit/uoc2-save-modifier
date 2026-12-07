@@ -1880,6 +1880,21 @@ def api_route_graph(save_id: str) -> dict:
             item = dict(g)
             item["front_name"] = front_names.get(front, front)
             item["node_info"] = node_info
+            # 「整张图一个场景都没有」的战线前端不画（闪电战的巴尔干半岛 / 斯堪的纳维亚、
+            # 斯大林格勒的高加索 —— 关卡实际挂在别的战线分支里，这些段的场景列表在存档
+            # 与游戏包里都是空的）；但图上若有 int→int 转场对（`route_transfer_edges`
+            # 要读它）就**必须留给人看** ⇒ 读不到也按「有转场对」处理，宁可多画。
+            _scenes_total = sum(len(v.get("scenes") or ()) for v in node_info.values())
+            _pairs = 0
+            try:
+                _tbl = ap._segment_unit_types(save, cdir, str(front))
+                for _node in (g.get("nodes") or ()):
+                    _pairs += len(list(ap.unit_upgrade_pairs((_tbl or {}).get(_node))))
+            except Exception:
+                _pairs = 1
+            item["scene_count"] = _scenes_total
+            item["has_transfer"] = bool(_pairs)
+            item["hide"] = (_scenes_total == 0 and not _pairs)
             # 边的悬停提示不能显示会议底层键（`c_44_10`）⇒ 给「第 N 次会议」
             # （内置索引的权威文本；英文界面走词表 `第{0}次会议 → Meeting {0}`）
             _edges = []

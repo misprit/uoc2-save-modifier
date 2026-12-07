@@ -682,10 +682,10 @@ table.spec-tbl .spin{font-size:16px;padding:4px 9px;min-width:40px}
 .scrollbox{overflow:auto}
 /* ---------------- 路线路图（玩家指定路线 · U208） ---------------- */
 .rg{padding:8px 10px 12px}
-.rgtabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
-.rgtab{padding:3px 10px;border:1px solid var(--border);border-radius:12px;
-  font-size:12px;cursor:pointer;background:var(--surface);color:var(--muted)}
-.rgtab.on{border-color:var(--accent);color:var(--accent-dark);font-weight:700}
+.rgtree{margin-bottom:10px}
+.rgtitle{font-size:12px;font-weight:700;color:var(--muted);margin:0 0 4px}
+.rgcols{display:flex;gap:18px;align-items:flex-start}
+.rgcols>table{flex:1 1 0;min-width:0}
 .rghint{font-size:11.5px;color:var(--muted);margin:2px 0 8px;line-height:1.5}
 .rgscroll{overflow:auto;max-height:330px;border:1px solid var(--border);
   border-radius:6px;background:var(--surface-alt)}
@@ -5250,7 +5250,7 @@ async function refreshUndoStack(){
    不可选分支保留在图上并标红；选定后按路线统计（登场次数 + 跳关标记）。
    路线只在本次会话有效，**不写回存档**。
    =================================================================== */
-let RG = null;          /* {sid, fronts, front, targetFront, target, choices, routes, pending, stats, loading, err} */
+let RG = null;          /* {sid, fronts, targetFront, target, choices, routes, pending, stats, loading, err} */
 let RG_TOKEN = 0;
 
 function invalidateRouteGraph(){ RG = null; RG_TOKEN++; }
@@ -5261,7 +5261,7 @@ async function ensureRouteGraph(){
   if(RG && RG.sid === sid) return;
   if(RG && RG.loading) return;
   const token = ++RG_TOKEN;
-  RG = {sid:sid, fronts:{}, front:null, targetFront:null, target:null,
+  RG = {sid:sid, fronts:{}, targetFront:null, target:null,
         choices:{}, routes:{}, pending:null, stats:null, loading:true, err:null};
   try{
     const d = await api("/api/route-graph?save_id=" + encOnce(sid));
@@ -5269,7 +5269,6 @@ async function ensureRouteGraph(){
     if(d && d.error){ RG.err = d.error; }
     else {
       RG.fronts = (d && d.fronts) || {};
-      RG.front = Object.keys(RG.fronts).sort()[0] || null;
     }
   }catch(e){
     if(token !== RG_TOKEN) return;
@@ -5448,14 +5447,14 @@ function rgSVG(front, g){
     + '" viewBox="0 0 ' + P.width + ' ' + P.height + '">' + paths + boxes + '</svg>';
 }
 
-function rgTabsHTML(){
-  const names = Object.keys(RG.fronts).sort();
-  if(names.length < 2) return "";
-  return '<div class="rgtabs">' + names.map(function(f){
-    return '<div class="rgtab' + (f === RG.front ? " on" : "") + '"'
-      + ' onclick="rgFront(\'' + jsq(f) + '\')">'
-      + esc(RG.fronts[f].front_name || f) + '</div>';
-  }).join("") + '</div>';
+/* 只画「图上有场景」的战线：整张图一个场景都没有的不画
+   （闪电战的巴尔干半岛 / 斯堪的纳维亚、斯大林格勒的高加索 —— 关卡实际挂在别的战线
+   分支里，段本身在存档与游戏包里都是空列表）。
+   服务端给的 `hide` 已经排除「图上有 int→int 转场对」的战线（那种必须留给人看）。 */
+function rgVisibleFronts(){
+  return Object.keys(RG.fronts).sort().filter(function(f){
+    return !(RG.fronts[f] || {}).hide;
+  });
 }
 
 function rgSelHTML(){
@@ -5495,7 +5494,20 @@ function rgStatsHTML(){
       + '<td class="n">' + (r.appeared || 0) + '</td>'
       + '<td class="n">' + r.count + '</td>'
       + '<td class="dim">' + r.id + '</td></tr>';
-  }).join("");
+  });
+  const head = '<thead><tr><th>' + L("单位") + '</th><th>' + L("已登场")
+    + '</th><th>' + L("剩余") + '</th><th>' + L("id") + '</th></tr></thead>';
+  const table = function(part){
+    return '<table class="rlist">' + head + '<tbody>'
+      + (part.join("") || L('<tr><td colspan="4" class="dim">（没有单位）</td></tr>'))
+      + '</tbody></table>';
+  };
+  /* 两栏：左 = 排序后的前半，右 = 后半（标红置顶的仍在最上面） */
+  const half = Math.ceil(rows.length / 2);
+  const body = rows.length
+    ? '<div class="rgcols">' + table(rows.slice(0, half))
+      + table(rows.slice(half)) + '</div>'
+    : table(rows);
   const skipped = (st.skipped_segments || []).map(function(x){
     return '<span title="' + esc(x.segment + " → " + x.replaced_by) + '">'
       + L2("跳关：{0}（选了分支 {1}）", esc(x.segment_name || x.segment),
@@ -5506,12 +5518,7 @@ function rgStatsHTML(){
     + L2("登场次数 · {0} 个单位", (st.counts || []).length) + '</div>'
     + (st.in_battle ? '' : '<div class="rghint">' + L("当前不在战斗中")
                                      + '</div>')
-    + '<div class="scrollbox rgstatbox"><table class="rlist"><thead><tr><th>'
-    + L("单位") + '</th><th>' + L("已登场") + '</th><th>' + L("剩余")
-    + '</th><th>' + L("id")
-    + '</th></tr></thead><tbody>'
-    + (rows || L('<tr><td colspan="4" class="dim">（没有单位）</td></tr>'))
-    + '</tbody></table></div>'
+    + '<div class="scrollbox rgstatbox">' + body + '</div>'
     + (warnN ? '<div class="rghint" style="color:var(--danger)">' + esc(warnTip)
               + '</div>' : '')
     + (skipped ? '<div class="rghint" style="color:var(--warn)">' + skipped
@@ -5519,14 +5526,7 @@ function rgStatsHTML(){
     + '</div>';
 }
 
-function rgFront(f){
-  if(!RG) return;
-  RG.front = f;
-  RG.pending = null;
-  if(PAGE === "campaign") show("campaign");
-}
-
-function rgClear(f){
+async function rgClear(f){
   if(!RG) return;
   delete RG.routes[f];
   RG.pending = null;
@@ -5535,6 +5535,11 @@ function rgClear(f){
   RG.choices = {};
   RG.stats = null;
   if(PAGE === "campaign") show("campaign");
+  /* 一页多棵树：另一条战线的路线还在 ⇒ 按剩下的路线重算，别让统计整块消失 */
+  if(Object.keys(RG.routes).length){
+    await rgStats();
+    if(PAGE === "campaign") show("campaign");
+  }
 }
 
 async function rgPick(front, node){
@@ -5549,7 +5554,6 @@ async function rgPick(front, node){
     delete RG.routes[front];
     RG.pending = null;
     RG.stats = null;
-    RG.front = front;
     RG.targetFront = front;
     RG.target = node;
     RG.choices = {};
@@ -5600,20 +5604,23 @@ function rgHTML(){
     return '<div class="rg"><div class="rghint">'
       + L2("路线图读取失败：{0}", esc(RG.err)) + '</div></div>';
   }
-  const front = RG.front;
-  if(!front){
+  const fronts = rgVisibleFronts();
+  if(!fronts.length){
     return '<div class="rg"><div class="rghint">'
       + L("这个存档没有可用的战线路线图") + '</div></div>';
   }
-  const g = RG.fronts[front];
   let hint = L("点图上的终点，修改器倒推出整条路线；红色虚线是当前不可选的分支（仍可选）。");
-  if(RG.pending && RG.pending.front === front){
+  if(RG.pending){
     hint = L("这个终点有多个前驱：点高亮的候选前驱二选一。");
   }
-  return '<div class="rg">' + rgTabsHTML()
-    + '<div class="rghint">' + hint + '</div>'
-    + '<div class="rgscroll">' + rgSVG(front, g) + '</div>'
-    + rgSelHTML() + rgStatsHTML() + '</div>';
+  const trees = fronts.map(function(f){
+    const g = RG.fronts[f] || {};
+    return '<div class="rgtree"><div class="rgtitle">'
+      + esc(g.front_name || f) + '</div>'
+      + '<div class="rgscroll">' + rgSVG(f, g) + '</div></div>';
+  }).join("");
+  return '<div class="rg">' + '<div class="rghint">' + hint + '</div>'
+    + trees + rgSelHTML() + rgStatsHTML() + '</div>';
 }
 
 /* ---------- 路线图 ---------- */
