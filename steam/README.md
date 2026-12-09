@@ -280,3 +280,35 @@ UoC2 的游戏本体**不读**创意工坊包（`paths.pyc::init_packages(mod_pa
 - [ ] `steam/item/changelog.md` 追加了本次变更（**更新说明也只能进 english 槽** —— 走 SteamCMD）；
 - [ ] 上传后订阅实测过（能启动、能改、存档没被动）；
 - [ ] `docs/发布清单.md` 回填了 item id 与地址。
+
+## 七、实测知识（2026-12-07，v1.7.0 两次上传核对）
+
+### 1. SteamCMD 上传**只写 english 槽**，已手填的中文槽**不会被覆盖**
+
+`workshop_build_item` 走的是 VDF（**没有语言字段**）⇒ 只更新 english 槽。
+v1.7.0 两次上传（载荷 + 封面）之后复核：`l=schinese` 的中文简介**完好无损**，
+`l=german` 仍回落英文。⇒ **中文槽只在客户端/网页里手填，SteamCMD 不会破坏它**
+（与第二节「客户端与 SteamCMD 不要混用改同一项」不冲突：那条讲的是**同一语言槽**）。
+
+### 2. 只换封面时 `time_updated` **不变**
+
+v1.7.0 第二次上传只换了 `thumbnail.png`：官方 API 里 `time_updated` 与上传前**完全相同**，
+但 `preview_url` 换了新哈希。⇒ **判断「线上图换没换」不能看 `time_updated`**，
+要看 `preview_url` 是否变化，并把线上那张图**下载下来比字节数 / 目视版本号**。
+
+### 3. 查线上状态：官方 API 最可靠
+
+* `POST https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/`
+  （匿名可用，body 里 `itemcount=1` + `publishedfileids[0]=<id>`）⇒ 直接给
+  `visibility` / `file_size` / `title` / `description` / `views` / `subscriptions` / `preview_url`。
+* 抓 `steamcommunity.com/sharedfiles/filedetails/?id=…` 页面**会误报**：匿名或数据中心 IP
+  会被判成「该物品已被标记为隐藏」，与真实可见性无关。
+* 本机实测：PowerShell `Invoke-WebRequest`（带浏览器 UA）正常，**`curl` / `curl.exe` 超时（退出码 28）**。
+
+### 4. 只重做封面：不必重拍 7 张截图
+
+`tools/steam_shots.py` 的 `make_thumbnail()` 单独可调（版本号读 `src/save_modifier_web/version.py`）：
+系统 Python + Pillow，`importlib` 加载该模块后调用即可 ⇒ 只改版本号时**不用**重拍
+`previews/*.png`（那 7 张要真界面，重拍成本高）。
+⚠️ 2026-12-07 现状：`previews/*.png` 与 `cover.png` 仍是 2026-11-30 的旧图，
+**与 v1.7.0 界面不符**（作者决定暂不重拍）⇒ 界面再变时一并重拍。

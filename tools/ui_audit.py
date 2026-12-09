@@ -673,19 +673,76 @@ def route_real_click_steps(ws, save_id: str = "") -> list:
             else:
                 ok("路线路图-换终点后路线是新终点的")
 
-    # 战线页签（两条以上才验）
-    tabs = ev("""(() => Array.from(document.querySelectorAll(".rgtab"))
-                    .map(function(t){ const r = t.getBoundingClientRect();
-                      return {cx:r.left + r.width/2, cy:r.top + r.height/2,
-                              text:t.textContent}; }))()""")
-    if isinstance(tabs, list) and len(tabs) > 1:
-        before = ev("(() => String(RG.front))()")
-        front()
-        cdp_mouse_click(ws, tabs[1]["cx"], tabs[1]["cy"])
-        if wait_for("(() => String(RG.front) !== %r)()" % before, 15):
-            ok("路线路图-真点击战线页签")
+    # 多战线：每条可见战线都要**各自画出一栏图**，并对第二条战线真点一次终点。
+    # ⚠️ 2026-12-07：前端早已改成「每条战线一栏并排画」（`rgHTML` 的 `fronts.map`
+    #    ⇒ `.rgtree` × N），`.rgtab` 页签与 `RG.front` **都不存在了** ⇒ 原来那步
+    #    「真点击战线页签」是**死代码**（`tabs` 恒为 `[]`），多战线存档静默跳过。
+    vis = ev("""(() => (typeof rgVisibleFronts === "function")
+                   ? rgVisibleFronts() : null)()""")
+    trees = ev("""(() => Array.from(document.querySelectorAll(".rgtree"))
+                    .map(function(t){ return {
+                      title: ((t.querySelector(".rgtitle")||{}).textContent)||"",
+                      nodes: t.querySelectorAll(".rgsvg g.rgn").length }; }))()""")
+    if not isinstance(vis, list) or not vis:
+        bad("路线路图-多战线都画出来了", "拿不到可见战线：%r" % (vis,))
+    elif not isinstance(trees, list) or len(trees) != len(vis):
+        bad("路线路图-多战线都画出来了",
+            "可见战线 %d 条，画出 %d 栏：%r" % (len(vis), len(trees or []), trees))
+    elif [x for x in trees if x["nodes"] < 1]:
+        bad("路线路图-多战线都画出来了", "有战线一个节点都没画：%r" % (trees,))
+    else:
+        ok("路线路图-多战线都画出来了（%d 条）" % len(vis))
+
+    if isinstance(vis, list) and len(vis) > 1:
+        f2 = vis[1]
+        g2 = ev("""(() => { const ts = Array.from(document.querySelectorAll(".rgtree"));
+                     if(ts.length < 2) return null;
+                     const gs = Array.from(ts[1].querySelectorAll(".rgsvg g.rgn"));
+                     for(let i=gs.length-1;i>=0;i--){
+                       if((gs[i].getAttribute("onclick")||"").trim()){
+                         gs[i].scrollIntoView({block:"nearest", inline:"center"});
+                         const r = gs[i].getBoundingClientRect();
+                         return {cx:r.left + r.width/2, cy:r.top + r.height/2,
+                                 tip:(gs[i].querySelector("title")||{}).textContent||""};
+                       }
+                     }
+                     return {none:true}; })()""")
+        if not isinstance(g2, dict):
+            bad("路线路图-真点击第二条战线终点", "拿不到第二条战线的节点：%r" % (g2,))
+        elif g2.get("none"):
+            out.append("路线路图-真点击第二条战线终点 跳过（战线 %s 没有可点节点）" % f2)
         else:
-            bad("路线路图-真点击战线页签", "点了 %r 战线没切过去" % tabs[1]["text"])
+            front()
+            cdp_mouse_click(ws, g2["cx"], g2["cy"])
+            # 分叉待定 ⇒ 真点候选前驱（候选可能不在这一栏）
+            for _ in range(2):
+                pend2 = ev("""(() => (RG && RG.pending)
+                                ? (RG.pending.candidates||[]).map(function(c){
+                                    return String(c.from); }) : null)()""")
+                if not (isinstance(pend2, list) and pend2):
+                    break
+                c2 = ev("""(() => { const want = %r;
+                             const gs = Array.from(document.querySelectorAll(".rgsvg g.rgn"));
+                             for(let i=0;i<gs.length;i++){
+                               if((gs[i].getAttribute("onclick")||"").indexOf(want) >= 0){
+                                 gs[i].scrollIntoView({block:"nearest", inline:"center"});
+                                 const r = gs[i].getBoundingClientRect();
+                                 return {cx:r.left + r.width/2, cy:r.top + r.height/2};
+                               }
+                             }
+                             return null; })()""" % pend2[0])
+                if not isinstance(c2, dict):
+                    bad("路线路图-真点击第二条战线终点", "候选 %r 不在图上" % pend2[0])
+                    break
+                front()
+                cdp_mouse_click(ws, c2["cx"], c2["cy"])
+                time.sleep(1.0)
+            if wait_for("(() => !!(RG && (RG.routes||{})[%r]))()" % f2, 20):
+                ok("路线路图-真点击第二条战线终点（战线 %s）" % f2)
+            else:
+                bad("路线路图-真点击第二条战线终点",
+                    "点了第二条战线的终点，%r 战线没出路线（悬停提示 %r）"
+                    % (f2, g2.get("tip")))
 
     # 「清除」链接
     clr = ev(r"""(() => { const el = document.querySelector(".rgsel .rgx");
