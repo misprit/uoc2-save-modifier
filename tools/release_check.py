@@ -164,14 +164,18 @@ def step_real_save():
     src = max(cands, key=lambda p: p.stat().st_size)
     tmp = Path(tempfile.mkdtemp(prefix="release_check_"))
     dst = tmp / "check.usg"
-    shutil.copy2(src, dst)
-    # U109：备份改放 `<修改器目录>/bak/` ⇒ 演练时指到临时目录
-    # （别在仓库里留一个 bak/ 目录出来）。
-    os.environ["UOC2_BAK_DIR"] = str(tmp / "bak")
-    cat = Catalog(paths)
-    before = list_entries(dst)
-    t0 = time.time()
+    _bak_old = os.environ.get("UOC2_BAK_DIR")
     try:
+        shutil.copy2(src, dst)
+        # U109：备份改放 `<修改器目录>/bak/` ⇒ 演练时指到临时目录
+        # （别在仓库里留一个 bak/ 目录出来）。
+        # ⚠️ **必须在 finally 里还原**：`step_clean_tests` 起的测试子进程继承
+        # `os.environ`，而下面 finally 会把这个 tmp 删掉 ⇒ 泄漏的 `UOC2_BAK_DIR`
+        # 会让子进程把整套测试的备份写进那个已删除的路径并把它重建 ⇒ 永久残留。
+        os.environ["UOC2_BAK_DIR"] = str(tmp / "bak")
+        cat = Catalog(paths)
+        before = list_entries(dst)
+        t0 = time.time()
         with open_save(str(dst), paths) as s:
             v = s.view(cat)
             n_units = len(v.units)
@@ -194,6 +198,10 @@ def step_real_save():
                  "一致 ✓" if before == after else "不一致 ✗"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        if _bak_old is None:
+            os.environ.pop("UOC2_BAK_DIR", None)
+        else:
+            os.environ["UOC2_BAK_DIR"] = _bak_old
 
 
 # ---------------------------------------------------------------- ④ 干净环境随包测试
@@ -203,6 +211,9 @@ def step_clean_tests():
     try:
         env = dict(os.environ)
         env["UOC2_APPDATA"] = str(tmp / "appdata")
+        # ⚠️ **显式指到本步自己的临时目录**（不继承上一步的值）：
+        # 子进程跑的是整套测试，备份必须落在会被本步 finally 删掉的地方。
+        env["UOC2_BAK_DIR"] = str(tmp / "bak")
         env["PYTHONIOENCODING"] = "utf-8"
         r = subprocess.run([str(PY), "-m", "unittest", "discover", "-s", "tests", "-t", "."],
                            cwd=REPO, capture_output=True, env=env, timeout=1800)
@@ -212,6 +223,35 @@ def step_clean_tests():
         check("随包测试在**无游戏环境**下不红", r.returncode == 0, " | ".join(summary[-2:]))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- ⑤ 临时目录残留
+def step_temp_residue():
+    """跑完不该在 `%TEMP%` 里留下任何本工具建的目录。
+
+    ⚠️ 判据是**归零**而不是「有界」：测试备份目录是进程专属的
+    `TemporaryDirectory`（atexit 清理）⇒ 正常情况下跑完一个都不剩。
+    """
+    root = Path(tempfile.gettempdir())
+    stale: list[str] = []
+    # 本脚本自己建的：跑完必须一个都不剩（并发另跑一份时除外）
+    for pat in ("release_check_*", "release_clean_*"):
+        stale += sorted(x.name for x in root.glob(pat))
+    # 测试进程自己建的：可能与别的开发进程并发跑 ⇒ 只报「明显被遗弃」的
+    cutoff = time.time() - 3600
+    for pat in ("uoc2_test_bak_*", "uoc2_test_program_*"):
+        for x in root.glob(pat):
+            try:
+                if x.stat().st_mtime < cutoff:
+                    stale.append(x.name)
+            except OSError:
+                pass
+    # 早已废弃的固定目录：不该再被任何代码创建
+    old = root / "uoc2_save_modifier_test_bak"
+    if old.exists():
+        stale.append(old.name)
+    check("临时目录无残留", not stale,
+          ("残留 %d 个：%s" % (len(stale), "、".join(stale[:5]))) if stale else "")
 
 
 def main(argv=None) -> int:
@@ -224,6 +264,7 @@ def main(argv=None) -> int:
     step_real_save()
     if "--clean" in argv:
         step_clean_tests()
+    step_temp_residue()
     ng = [n for n, ok, _ in RESULTS if not ok]
     print("-" * 66)
     if ng:
