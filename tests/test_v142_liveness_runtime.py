@@ -13,6 +13,7 @@
 
 做法：把 `HEARTBEAT_TIMEOUT` 调小（改模块属性，不改源码）后起服务。
 """
+import atexit
 import io
 import os
 import subprocess
@@ -26,8 +27,29 @@ import urllib.request
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = os.path.join(REPO, "python", "python.exe")
 
-#: 起一个隔离的实例：改环境变量 UOC2_APPDATA ⇒ 不碰玩家存档
-APPDATA = tempfile.mkdtemp(prefix="uoc2_life_")
+#: 起一个隔离的实例：改环境变量 UOC2_APPDATA ⇒ 不碰玩家存档。
+#: ⚠️ **必须自带生命周期**：裸 `mkdtemp` 不清理 ⇒ 每跑一次全量测试就在 `%TEMP%`
+#: 永久留一个 `uoc2_life_*`（子进程写进去的存档 / 日志会一直占着）。
+_APPDATA_DIR = tempfile.TemporaryDirectory(prefix="uoc2_life_")
+APPDATA = _APPDATA_DIR.name
+
+
+def _cleanup_appdata():
+    """进程退出时删掉隔离 appdata。
+
+    服务端起不来时 `ServerProc.__init__` 直接抛异常、`proc` 没人 `stop()`
+    ⇒ 目录里可能有仍被占用的文件 ⇒ 重试几次后放弃、**不抛**
+    （atexit 里抛异常只会刷「Exception ignored」，还会盖住真实残留）。
+    """
+    for _ in range(3):
+        try:
+            _APPDATA_DIR.cleanup()
+            return
+        except OSError:
+            time.sleep(0.5)
+
+
+atexit.register(_cleanup_appdata)
 
 
 class ServerProc(object):
