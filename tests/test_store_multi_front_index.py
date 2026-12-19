@@ -13,8 +13,9 @@
 
 **这个测试怎么验的**（不手抄判定逻辑）：
 
-* Node 跑 `index.html` 里**真的** `projectedStore` / `pageStore`
-  （喂合成存档经真实 `server.api_view` 得到的 view）；
+* Node 跑 `index.html` 里**真的** `projectedStore` / `pageStore` /
+  `bindNumIn` / `queueEdit` / `setPending` / `storeRemove`（假 DOM 收集真实
+  回调 ⇒ 断言界面**真正发出**的 `params.index` / `key`）；
 * 端到端：把前端算出的下标原样交给真实核心库 `server.api_commit`
   ⇒ 读回 `store.yml` 核验改的到底是哪几条。
 """
@@ -22,6 +23,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -63,7 +65,12 @@ STORE_YAML = {
 }
 
 #: 需要**真跑**的函数（其余 `function 名(` 自动抽成桩）
-REAL = ["projectedStore", "pageStore", "L", "L2"]
+REAL = [
+    "projectedStore", "pageStore", "L", "L2",
+    "setPending", "pendingVal", "dropPendingKind", "dropPendingByKey",
+    "patchPendingParams", "queueEdit", "bindNumIn", "storeKey",
+    "storeRemove", "storeAddEquip", "storeAddSpec", "paintPending",
+]
 
 #: 需要**特别桩**的（默认 body 为空；桩 body 的第一个形参统一改名成 `a`）
 STUBS = {
@@ -73,31 +80,20 @@ STUBS = {
     "specCn": "return a;",
     "hqEquipCn": "return a;",
     "flagCn": "return a;",
-    "pendingVal": "return cur;",
     "storeEntryCn": "return a.spec||a.equipment||'?';",
-    "storeKey": "return '';",
     "imgTag": "return '';",
-    "bindNumIn": "",
     "bindModalSpin": "",
     "bindSpickSearch": "",
     "closeModal": "",
     "openModal": "",
     "show": "",
-    "queueEdit": "",
-    "setPending": "",
     "pendingEdits": "return [];",
-    "paintPending": "",
     "refreshHqLocal": "",
     "pendingAddOf": "return null;",
-    "dropPendingByKey": "",
-    "patchPendingParams": "",
     "pendingRemoveOf": "return null;",
     "pickStoreFront": "",
     "pickStoreSub": "",
     "storeSet": "",
-    "storeRemove": "",
-    "storeAddSpec": "",
-    "storeAddEquip": "",
     "openStoreAddModal": "",
     "storeAddMode": "",
     "storeAddConfirm": "",
@@ -152,14 +148,34 @@ for (const n of REAL) {
 const code = 'const VIEW = VIEW_; const PENDING = PENDING_; const SEL = SEL_;'
   + ' const CATALOG = CATALOG_; const LANG = "chi"; const I18N = {};'
   + ' const specTex = function(t){ return ""; };'
-  + ' const document = {getElementById: function(){ return null; }};\n'
+  + ' const __els = {};'
+  + ' function __el(id){ if(!__els[id]) __els[id] = {id: id, value: "",'
+  + ' textContent: "", title: "", disabled: false, handlers: {},'
+  + ' classList: {toggle: function(){}},'
+  + ' addEventListener: function(t, fn){ this.handlers[t] = fn; },'
+  + ' blur: function(){}}; return __els[id]; }'
+  + ' const document = {getElementById: function(id){ return __el(id); }};\n'
   + parts.join('\n') + '\n'
   + 'const rows = projectedStore().map(function(r){return {front: r.e.front, sub: r.e.sub, index: r.index, key: r.e.spec || r.e.equipment, nat: r.e.nationality, isnew: !!r._new};});\n'
   + 'const w = {innerHTML: ""}; pageStore(w);\n'
-  + 'return {rows: rows, html: w.innerHTML, front: SEL.storeFront, sub: SEL.storeSub};';
-const fn = new Function('VIEW_', 'PENDING_', 'SEL_', 'CATALOG_', code);
+  + 'const actions = input.actions || [];\n'
+  + 'const __callMap = {storeRemove: storeRemove, setPending: setPending,'
+  + ' storeAddEquip: storeAddEquip, storeAddSpec: storeAddSpec};\n'
+  + 'actions.forEach(function(a){\n'
+  + '  if(a.type === "input"){\n'
+  + '    const el = document.getElementById(a.id);\n'
+  + '    el.value = a.value;\n'
+  + '    if(el.handlers.input) el.handlers.input();\n'
+  + '  } else if(a.type === "call"){\n'
+  + '    __callMap[a.fn].apply(null, a.args || []);\n'
+  + '  }\n'
+  + '});\n'
+  + 'const afterRows = projectedStore().map(function(r){return {front: r.e.front, sub: r.e.sub, index: r.index, key: r.e.spec || r.e.equipment, nat: r.e.nationality, isnew: !!r._new};});\n'
+  + 'return {rows: rows, afterRows: afterRows, html: w.innerHTML,'
+  + ' pending: PENDING, front: SEL.storeFront, sub: SEL.storeSub};';
+const fn = new Function('VIEW_', 'PENDING_', 'SEL_', 'CATALOG_', 'input', code);
 const out = fn(input.view, input.pending || [],
-  input.sel || {storeFront: null, storeSub: null}, null);
+  input.sel || {storeFront: null, storeSub: null}, null, input);
 console.log(JSON.stringify(out));
 """
 
@@ -168,8 +184,8 @@ def _node_available():
     return shutil.which("node") is not None
 
 
-def _project(view, pending=None, sel=None):
-    """跑 index.html 里真的 projectedStore / pageStore，返回 {rows, html, ...}。"""
+def _project(view, pending=None, sel=None, actions=None):
+    """跑 index.html 里真的前端函数，返回 {rows, afterRows, html, pending, ...}。"""
     tmp = tempfile.mkdtemp(prefix="uoc2_mfront_js_")
     try:
         js = os.path.join(tmp, "h.js")
@@ -181,7 +197,8 @@ def _project(view, pending=None, sel=None):
         with io.open(inp, "w", encoding="utf-8", newline="") as f:
             f.write(json.dumps({"view": view,
                                 "pending": pending or [],
-                                "sel": sel or {}}))
+                                "sel": sel or {},
+                                "actions": actions or []}))
         r = subprocess.run(["node", js, HTML, inp], capture_output=True,
                            text=True, encoding="utf-8", errors="replace")
         if r.returncode != 0:
@@ -218,7 +235,7 @@ class _TwoFrontBase(unittest.TestCase):
 
 
 class MultiFrontFrontendIndexTest(_TwoFrontBase):
-    """前端投影 / 渲染出的下标 = 列表内下标，不随前面战线的条数偏移。"""
+    """前端投影 / 渲染 / 真正送出的 params = 列表内下标，不随前面战线偏移。"""
 
     def test_view_store_is_flat_with_north_first(self):
         """前置确认：view.store 是把两战线拍平的数组，north 排在 south 前面。"""
@@ -247,15 +264,95 @@ class MultiFrontFrontendIndexTest(_TwoFrontBase):
     def test_rendered_south_rows_point_at_their_own_index(self):
         got = _project(self.view, sel={"storeFront": "south", "storeSub": "store"})
         html = got["html"]
-        for i in range(len(SOUTH)):
-            self.assertIn("storeRemove('south','store',%d)" % i, html)
-            self.assertIn('id="st_q_south_store_%d"' % i, html)
-            self.assertIn('id="st_p_south_store_%d"' % i, html)
-        # 偏移后的扁平下标（north 条数 + south 条数）不许出现在行操作里
-        flat = len(NORTH) + len(SOUTH)
-        self.assertNotIn("storeRemove('south','store',%d)" % flat, html)
-        self.assertNotIn('id="st_q_south_store_%d"' % flat, html)
-        self.assertNotIn('id="st_p_south_store_%d"' % flat, html)
+        want = [str(i) for i in range(len(SOUTH))]
+        self.assertEqual(want,
+                         re.findall(r"storeRemove\('south','store',(-?\d+)\)", html),
+                         "下架按钮的参数必须正好是 0..%d（不能带 north 的偏移）"
+                         % (len(SOUTH) - 1))
+        self.assertEqual(want,
+                         re.findall(r'id="st_q_south_store_(-?\d+)"', html))
+        self.assertEqual(want,
+                         re.findall(r'id="st_p_south_store_(-?\d+)"', html))
+
+    @unittest.skipUnless(_node_available(), "本机没有 node")
+    def test_real_bindings_emit_list_local_index(self):
+        """真 pageStore + 真 bindNumIn/queueEdit/setPending：
+        界面真正送出的 `params.index` / key 必须是列表内下标。"""
+        got = _project(
+            self.view, sel={"storeFront": "south", "storeSub": "store"},
+            actions=[
+                {"type": "input", "id": "st_q_south_store_0", "value": "77"},
+                {"type": "input", "id": "st_p_south_store_1", "value": "99"},
+                {"type": "input", "id": "st_q_south_store_4", "value": "55"},
+            ])
+        pend = {p["key"]: p for p in got["pending"]}
+        self.assertEqual(3, len(pend), sorted(pend))
+        q0 = pend["store_set:south:store:0:quantity"]
+        self.assertEqual("store_set", q0["kind"])
+        self.assertEqual({"front": "south", "sub": "store", "index": 0,
+                          "field": "quantity", "value": 77}, q0["params"])
+        self.assertEqual({"front": "south", "sub": "store", "index": 1,
+                          "field": "price", "value": 99},
+                         pend["store_set:south:store:1:price"]["params"])
+        self.assertEqual({"front": "south", "sub": "store", "index": 4,
+                          "field": "quantity", "value": 55},
+                         pend["store_set:south:store:4:quantity"]["params"],
+                         "最后一条必须发列表内下标 4（旧前端会发扁平 7）")
+
+    @unittest.skipUnless(_node_available(), "本机没有 node")
+    def test_store_remove_uses_the_rendered_index(self):
+        """从渲染出按钮的参数 → 真 storeRemove → 待应用的 params / key。"""
+        got = _project(self.view, sel={"storeFront": "south", "storeSub": "store"})
+        found = re.findall(r"storeRemove\('south','store',(-?\d+)\)", got["html"])
+        self.assertEqual([str(i) for i in range(len(SOUTH))], found)
+        last = int(found[-1])
+        got2 = _project(
+            self.view, sel={"storeFront": "south", "storeSub": "store"},
+            actions=[{"type": "call", "fn": "storeRemove",
+                      "args": ["south", "store", last]}])
+        self.assertEqual(1, len(got2["pending"]))
+        p = got2["pending"][0]
+        self.assertEqual("store_remove:south:store:%d" % last, p["key"])
+        self.assertEqual({"front": "south", "sub": "store", "index": last},
+                         p["params"])
+        self.assertEqual(len(SOUTH) - 1, last)
+
+    @unittest.skipUnless(_node_available(), "本机没有 node")
+    def test_pending_add_uses_negative_index_and_drops_by_key(self):
+        """待上架行走负数下标；改它只改 store_add 的 entry，下架它只撤 store_add。"""
+        key = "store_add:south:store:armor:italian"
+        pending = [{"kind": "store_add", "key": key,
+                    "params": {"front": "south", "sub": "store",
+                               "entry": {"equipment": "armor",
+                                         "nationality": "italian",
+                                         "price": 10, "quantity": 1}},
+                    "label": "上架 armor（south/store）"}]
+        got = _project(self.view, pending=pending,
+                       sel={"storeFront": "south", "storeSub": "store"})
+        south = [r for r in got["rows"] if r["front"] == "south"]
+        self.assertEqual(list(range(len(SOUTH))) + [-1],
+                         [r["index"] for r in south])
+        self.assertTrue(south[-1]["isnew"])
+        self.assertIn('id="st_q_south_store_-1"', got["html"])
+        self.assertIn("storeRemove('south','store',-1)", got["html"])
+
+        got2 = _project(self.view, pending=pending,
+                        sel={"storeFront": "south", "storeSub": "store"},
+                        actions=[{"type": "input", "id": "st_q_south_store_-1",
+                                  "value": "66"}])
+        self.assertEqual(1, len(got2["pending"]))
+        p = got2["pending"][0]
+        self.assertEqual("store_add", p["kind"])
+        self.assertEqual(key, p["key"])
+        self.assertEqual(66, p["params"]["entry"]["quantity"],
+                         "改待上架行应改 store_add 的 entry（不发负下标 store_set）")
+
+        got3 = _project(self.view, pending=pending,
+                        sel={"storeFront": "south", "storeSub": "store"},
+                        actions=[{"type": "call", "fn": "storeRemove",
+                                  "args": ["south", "store", -1]}])
+        self.assertEqual([], got3["pending"],
+                         "下架待上架行 = 撤掉那条 store_add，不产生 store_remove")
 
     @unittest.skipUnless(_node_available(), "本机没有 node")
     def test_pending_remove_matches_only_its_own_front(self):
@@ -285,6 +382,91 @@ class MultiFrontFrontendIndexTest(_TwoFrontBase):
                          [r["key"] for r in south])
         self.assertIn("storeRemove('south','store',3)", got["html"])
         self.assertNotIn("storeRemove('south','store',2)", got["html"])
+
+
+#: 同一战线同时有普通商店与精英商店（且 view 里交错出现）
+DUAL_SUB_VIEW = {
+    "store": [
+        {"front": "north", "sub": "store", "equipment": "infantry",
+         "nationality": "german", "price": 5, "quantity": 10},
+        {"front": "north", "sub": "store", "equipment": "armor",
+         "nationality": "german", "price": 12, "quantity": 6},
+        {"front": "north", "sub": "elite_store", "equipment": "armor",
+         "nationality": "german", "price": 20, "quantity": 2},
+        {"front": "south", "sub": "store", "spec": "ger_arty_40",
+         "nationality": "german", "price": 8, "quantity": 4},
+        {"front": "north", "sub": "elite_store", "equipment": "infantry",
+         "nationality": "german", "price": 15, "quantity": 3},
+        {"front": "south", "sub": "elite_store", "equipment": "armor",
+         "nationality": "romanian", "price": 9, "quantity": 1},
+        {"front": "south", "sub": "store", "equipment": "infantry",
+         "nationality": "romanian", "price": 4, "quantity": 15},
+    ],
+    "store_structure": {
+        "north": ["store", "elite_store"],
+        "south": ["store", "elite_store"],
+    },
+    "front_names": {"north": "北部", "south": "南部"},
+}
+
+
+class DualSubStoreIndexTest(unittest.TestCase):
+    """同一战线两个子商店：各自从 0 计数，互不串。"""
+
+    @unittest.skipUnless(_node_available(), "本机没有 node")
+    def test_each_sub_store_counts_from_zero(self):
+        got = _project(DUAL_SUB_VIEW, sel={"storeFront": "north",
+                                           "storeSub": "elite_store"})
+        idx = {}
+        for r in got["rows"]:
+            idx.setdefault((r["front"], r["sub"]), []).append(r["index"])
+        self.assertEqual(
+            {("north", "store"): [0, 1],
+             ("north", "elite_store"): [0, 1],
+             ("south", "store"): [0, 1],
+             ("south", "elite_store"): [0]},
+            idx)
+        html = got["html"]
+        self.assertIn("storeRemove('north','elite_store',0)", html)
+        self.assertIn("storeRemove('north','elite_store',1)", html)
+        self.assertNotIn("storeRemove('north','elite_store',2)", html)
+
+    @unittest.skipUnless(_node_available(), "本机没有 node")
+    def test_elite_store_binding_uses_its_own_index(self):
+        got = _project(
+            DUAL_SUB_VIEW, sel={"storeFront": "north", "storeSub": "elite_store"},
+            actions=[{"type": "input", "id": "st_q_north_elite_store_1",
+                      "value": "33"}])
+        self.assertEqual(1, len(got["pending"]))
+        p = got["pending"][0]
+        self.assertEqual("store_set:north:elite_store:1:quantity", p["key"])
+        self.assertEqual({"front": "north", "sub": "elite_store", "index": 1,
+                          "field": "quantity", "value": 33}, p["params"])
+
+
+class GroupKeyRobustnessTest(unittest.TestCase):
+    """分组键不能因字符串拼接把 `null` 与字面量 `"null"` 归成同一组。"""
+
+    @unittest.skipUnless(_node_available(), "本机没有 node")
+    def test_null_front_and_literal_null_front_stay_separate(self):
+        view = {
+            "store": [
+                {"front": None, "sub": "store", "equipment": "infantry",
+                 "nationality": "us", "price": 1, "quantity": 1},
+                {"front": None, "sub": "store", "equipment": "armor",
+                 "nationality": "us", "price": 1, "quantity": 1},
+                {"front": "null", "sub": "store", "equipment": "infantry",
+                 "nationality": "us", "price": 1, "quantity": 1},
+            ],
+            "store_structure": {"null": ["store"]},
+            "front_names": {},
+        }
+        got = _project(view, sel={"storeFront": "null", "storeSub": "store"})
+        none_idx = [r["index"] for r in got["rows"] if r["front"] is None]
+        str_idx = [r["index"] for r in got["rows"] if r["front"] == "null"]
+        self.assertEqual([0, 1], none_idx)
+        self.assertEqual([0], str_idx,
+                         "front=null 与字符串 'null' 不许归成同一组")
 
 
 class MultiFrontEndToEndTest(_TwoFrontBase):

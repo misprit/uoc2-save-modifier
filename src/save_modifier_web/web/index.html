@@ -3563,7 +3563,7 @@ function projectedStore(){
      改最后几条越界报「没有第 N 条商品」。 */
   const seen = {};
   (VIEW.store||[]).forEach(e=>{
-    const g = e.front + "\u0000" + e.sub;
+    const g = JSON.stringify([e.front, e.sub]);
     const i = seen[g] || 0;
     seen[g] = i + 1;
     out.push({e:Object.assign({}, e), index:i, _new:false});
