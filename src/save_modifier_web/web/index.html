@@ -5070,7 +5070,11 @@ function openStoreAddModal(){
 }
 function storeAddItems(){
   const uni = (PICK && PICK.store_universe) || {equipment:[], nationality:[]};
-  const have = projectedStore().filter(r=>r.e.front===SEL.storeFront && r.e.sub===SEL.storeSub);
+  /* ⚠️ projectedStore() 的行是 `{e, index, _new}` 包装对象 ⇒ 判重读的
+     `e.spec` / `e.equipment` 必须先取出真条目（否则「已有 N」恒为空）。 */
+  const have = projectedStore()
+    .filter(r=>r.e.front===SEL.storeFront && r.e.sub===SEL.storeSub)
+    .map(r=>r.e);
   /* 走统一的那套（默认只列玩家挂得上的，「显示全部」可展开） */
   const specs = specPickItems(have, true);
   const equips = [];
