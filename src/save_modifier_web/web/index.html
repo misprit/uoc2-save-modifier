@@ -3556,7 +3556,18 @@ function storeKey(front, sub, index, field){
 }
 function projectedStore(){
   const out = [];
-  (VIEW.store||[]).forEach((e,i)=>out.push({e:Object.assign({}, e), index:i, _new:false}));
+  /* ⚠️ 下标必须是**该 (战线, 子商店) 列表内**的下标（从 0 起），
+     不是 VIEW.store 扁平数组的下标：后端 `store_set` / `store_remove` 按
+     `store[front][sub][index]` 解释 ⇒ 排在前面的战线会把后面战线整体顶偏
+     （巴巴罗萨 north 10 条在前 ⇒ south 偏移 10）⇒ 改前几条串到后面别国库存，
+     改最后几条越界报「没有第 N 条商品」。 */
+  const seen = {};
+  (VIEW.store||[]).forEach(e=>{
+    const g = e.front + "\u0000" + e.sub;
+    const i = seen[g] || 0;
+    seen[g] = i + 1;
+    out.push({e:Object.assign({}, e), index:i, _new:false});
+  });
   let added = 0;
   PENDING.forEach(p=>{
     if(p.kind==="store_add"){
