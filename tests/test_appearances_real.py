@@ -477,7 +477,9 @@ class TestVariantSelectionAgainstGame(ReadOnlyGameDirMixin, unittest.TestCase):
             self.assertEqual(diffs, [],
                              "存档 %s：变体判定与游戏不一致 %d 处" %
                              (save_path.name, len(diffs)))
-            self.assertGreater(tot, 0, "没有可比对的变体候选")
+            if tot == 0:
+                self.skipTest("该存档没有变体候选（各段均无需 token）")
+            return tot
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -485,12 +487,14 @@ class TestVariantSelectionAgainstGame(ReadOnlyGameDirMixin, unittest.TestCase):
         """逐个存档对照（战役存档 + 历史存档各几个）。"""
         checked = 0
         for p in self.candidates[:12]:
+            out = []
             try:
                 with self.subTest(save=p.name):
-                    self._check_save(p)
-                checked += 1
+                    out.append(self._check_save(p))
             except unittest.SkipTest:
                 continue
+            if out and out[0] > 0:
+                checked += 1
         if checked == 0:
             self.skipTest("没有可对照的存档")
 
@@ -870,7 +874,15 @@ class TestRouteGraph(ReadOnlyGameDirMixin, unittest.TestCase):
                 r = self._resolve(g, node)
                 self.assertIsNotNone(
                     r, "%s/%s：终点 %s 走不通" % (p.name, front, node))
-                self.assertEqual(r["route"][0], g["start"])
+                if g["start"] is None:
+                    # 起点为空（战役/战线刚开始）⇒ 路线从第一场会议起
+                    self.assertIn(
+                        r["route"][0],
+                        {e["to"] for e in g["edges"] if e["from"] is None},
+                        "%s/%s：终点 %s 的路线没从第一场会议开始"
+                        % (p.name, front, node))
+                else:
+                    self.assertEqual(r["route"][0], g["start"])
                 self.assertEqual(r["route"][-1], node)
                 # 路线上的边必须会议序号连续
                 idx = [e["conf_index"] for e in r["edges"]]
